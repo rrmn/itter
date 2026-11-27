@@ -28,6 +28,15 @@ SUPABASE_WSURL = os.getenv("SUPABASE_WSURL")
 SSH_HOST = os.getenv("SSH_HOST", "0.0.0.0")
 SSH_PORT = int(os.getenv("SSH_PORT", "8022"))
 IP_HASH_SALT = os.getenv("IP_HASH_SALT")
+# The relay for end-to-end encrypted DMs (itter-cli) runs next to this app and
+# listens on this machine only, e.g. "127.0.0.1:8080". With this set, the DM
+# client reaches it through this SSH port (see itter/ssh/dm_gate.py). Leave
+# it empty to keep that entrance closed.
+DM_RELAY_ADDR = os.getenv("DM_RELAY_ADDR", "")
+# How many DM clients may be connected from one address at the same time.
+# Raise it if this app sits behind a proxy that makes every client look like
+# the same address.
+DM_MAX_PER_ADDRESS = int(os.getenv("DM_MAX_PER_ADDRESS", "32"))
 
 
 # --- Validation ---

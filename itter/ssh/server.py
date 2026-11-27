@@ -3,6 +3,7 @@ import asyncssh
 import re
 from typing import Optional, Dict
 from .shell import ItterShell
+from . import dm_gate
 
 # Import from our modules
 import itter.data.database as db
@@ -21,6 +22,9 @@ class ItterSSHServer(asyncssh.SSHServer):
         self.registration_username_candidate: Optional[str] = None
         self.submitted_public_key: Optional[str] = None
         self.current_username: Optional[str] = None
+        # The DM client (itter-cli) comes in as user "dm": see dm_gate.py.
+        self.is_dm_client: bool = False
+        self.dm_channels: int = 0
         super().__init__()
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
@@ -31,6 +35,7 @@ class ItterSSHServer(asyncssh.SSHServer):
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         utils.debug_log(f"ItterSSHServer connection_lost: {exc}")
+        dm_gate.release(self)
         if (
             self.current_username
             and active_sessions_ref is not None
@@ -50,6 +55,16 @@ class ItterSSHServer(asyncssh.SSHServer):
         # Reset state for this auth attempt
         self.is_registration_attempt = False
         self.registration_username_candidate = None
+        self.is_dm_client = False
+        if dm_gate.is_dm_user(username):
+            # No login for the DM entrance: the DM relay behind it checks
+            # every request itself. While the entrance is closed, "dm" is
+            # simply a user that does not exist.
+            self.current_username = None
+            self.is_dm_client = dm_gate.enabled() and dm_gate.admit(self, self._conn)
+            if self.is_dm_client:
+                self._conn.send_auth_banner(dm_gate.DM_BANNER)
+            return not self.is_dm_client
         utils.debug_log(
             f"begin_auth for '{username}'. Initial state: is_registration_attempt={self.is_registration_attempt}, current_username='{self.current_username}', registration_candidate='{self.registration_username_candidate}'"
         )
@@ -222,7 +237,17 @@ class ItterSSHServer(asyncssh.SSHServer):
         )
         return False
 
+    def connection_requested(
+        self, dest_host: str, dest_port: int, orig_host: str, orig_port: int
+    ):
+        """Only the DM client may open a connection, and only to the DM relay."""
+        if not self.is_dm_client or not dm_gate.is_relay(dest_host, dest_port):
+            return False
+        return dm_gate.open_pipe(self, self._conn)
+
     def session_requested(self) -> Optional["ItterShell"]:
+        if self.is_dm_client:
+            return None  # the DM entrance has no shell
         utils.debug_log(
             f"session_requested called. Server state: is_registration_attempt={self.is_registration_attempt}, current_username='{self.current_username}', registration_candidate='{self.registration_username_candidate}'"
         )
