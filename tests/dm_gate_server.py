@@ -7,7 +7,8 @@ DM client against it without a database.
 
 It is the real ItterSSHServer class. Account logins find no users (there is
 no database behind it), so only user "dm" gets in, which is all the DM
-client needs.
+client needs. With --user NAME --user-key FILE, that one account can log in
+too, with the public key in FILE, to try the itter program's view of itter.
 """
 
 import argparse
@@ -18,7 +19,7 @@ import tempfile
 import types
 
 for _name, _attrs in (
-    ("supabase", {"AsyncClient": object}),
+    ("supabase", {"AsyncClient": object, "Client": object}),
     ("postgrest", {}),
     ("postgrest.types", {"CountMethod": object}),
 ):
@@ -51,14 +52,27 @@ async def main() -> None:
     ap.add_argument("--port", type=int, default=8022)
     ap.add_argument("--relay", default="127.0.0.1:8080", help="where itter-relay listens")
     ap.add_argument("--host-key", help="SSH host key file (default: a new one, kept for this run only)")
+    ap.add_argument("--user", help="an account that can log in")
+    ap.add_argument("--user-key", help="its public key (an authorized_keys line in a file)")
     args = ap.parse_args()
 
     config.DM_RELAY_ADDR = args.relay
+    user_key = ""
+    if args.user and args.user_key:
+        with open(args.user_key) as f:
+            # as itter stores keys: type and key, no comment
+            user_key = " ".join(f.read().split()[:2])
 
-    async def nobody(username):
+    async def lookup(username):
+        if args.user and username == args.user:
+            return {"id": "1", "username": username}
         return None
 
-    db.db_get_user_by_username = nobody
+    async def keys(user_id):
+        return [{"public_key": user_key}] if user_key else []
+
+    db.db_get_user_by_username = lookup
+    db.db_get_user_public_keys = keys
     init_ssh({})
 
     key_path = args.host_key

@@ -22,6 +22,11 @@ from itter.ssh.commands import (
 from itter.core.utils import BOLD, RESET, FG_BRIGHT_BLACK, FG_RED
 
 
+def is_itter_program(client_version: Optional[str]) -> bool:
+    """Whether the SSH client is the itter program (it says so in its version)."""
+    return bool(client_version) and client_version.startswith("SSH-2.0-itterclient")
+
+
 class ItterShell(asyncssh.SSHServerSession):
     def __init__(
         self,
@@ -30,8 +35,12 @@ class ItterShell(asyncssh.SSHServerSession):
         authenticated_key: Optional[str],
         is_registration_flow: bool,
         registration_details: Optional[Tuple[str, str]],
+        client_version: Optional[str] = None,
     ):
         self._ssh_server = ssh_server_ref
+        # The itter program (rrmn/itter-client) shows this session and adds
+        # the DMs; plain ssh does not.
+        self.via_program = is_itter_program(client_version)
         self.username: Optional[str] = initial_username
         self._authenticated_key = authenticated_key
         self._is_registration_flow = is_registration_flow
@@ -499,6 +508,8 @@ class ItterShell(asyncssh.SSHServerSession):
                 if raw_text_full.strip():
                     self._clear_screen()
                 await settings_cmd.handle_settings(self, raw_text_full)
+            elif cmd == "dm" or cmd == "d":
+                await misc_cmd.handle_dm(self, raw_text_full)
             elif cmd == "help" or cmd == "h":
                 await misc_cmd.handle_help(self)
             elif cmd == "clear" or cmd == "c":

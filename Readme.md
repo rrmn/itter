@@ -26,22 +26,34 @@ It uses Python with `asyncssh` for the server and Supabase for the backend datab
 
 ## Direct messages
 
-Private, end-to-end encrypted DMs are a separate program that people run on
-their own computer (`itter`, from the itter-cli repository). They cannot live
-in this app: whatever is typed into an SSH session passes through the server
-in the clear, and the keys have to stay on the user's device.
+Private, end-to-end encrypted DMs need the itter program on the user's own
+computer ([itter-client](https://github.com/rrmn/itter-client)):
 
-This app only lets that program through. With `DM_RELAY_ADDR` set (for
-example `DM_RELAY_ADDR=127.0.0.1:8080` in `.env`), the SSH user `dm` needs no
+```sh
+curl -fsSL https://github.com/rrmn/itter-client/releases/latest/download/install.sh | sh
+itter
+```
+
+It shows this app exactly as `ssh` does and adds the DMs: the command `dm`
+(or Ctrl-]) opens them. They cannot live in this app itself: whatever is
+typed into an SSH session passes through the server in the clear, and the
+keys have to stay on the user's device. The program says who it is in its
+SSH version string, and for it `dm [@user]` answers with a marker that opens
+its DM view (`itter/ssh/commands/misc.py`); with plain ssh, `dm` explains how
+to get the program (`ITTER_CLIENT_INSTALL` in `.env` changes that line).
+
+This app only lets the program's DMs through. With `DM_RELAY_ADDR` set (for
+example `DM_RELAY_ADDR=127.0.0.1:8081` in `.env`), the SSH user `dm` needs no
 login, gets no shell, and can open channels to one destination only. Those
-are piped to the DM relay (`itter-relay -proxy-protocol`, from itter-cli),
+are piped to the DM relay (`itter-relay -proxy-protocol`, from itter-client),
 which runs on this machine, authenticates every request itself and stores
 ciphertext only. Without `DM_RELAY_ADDR` the entrance is closed and nothing
 changes. The code is in `itter/ssh/dm_gate.py`.
 
 ```sh
-python -m unittest tests.test_dm_gate -v   # the entrance, against the real SSH server class
+python -m unittest tests.test_dm_gate tests.test_dm_command -v   # the entrance and `dm`
 python -m tests.dm_gate_server             # an SSH server with only that entrance, no database
+                                           # (--user NAME --user-key FILE: one account can log in)
 ```
 
 ## SSH key exchange

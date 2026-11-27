@@ -1,4 +1,5 @@
 # /itter/ssh/commands/misc.py
+import re
 from typing import TYPE_CHECKING
 
 import itter.core.config as config
@@ -17,6 +18,11 @@ def display_welcome_banner(shell: "ItterShell"):
 
 
 def show_help(shell: "ItterShell"):
+    dm_help = (
+        "Your private messages, end-to-end encrypted (Esc comes back)."
+        if getattr(shell, "via_program", False)
+        else "Private messages (need the itter program: type dm)."
+    )
     help_text = (
         f"\r\nitter.sh Commands:\r\n"
         f"  {BOLD}e{RESET}et {FG_BRIGHT_BLACK}<text>{RESET}                     - Post an eet (max {config.EET_MAX_LENGTH} chars).\r\n"
@@ -29,6 +35,7 @@ def show_help(shell: "ItterShell"):
         f"  {BOLD}p{RESET}rofile {FG_BRIGHT_BLACK}[@<user>]{RESET}              - View a user profile (yours if no user specified).\r\n"
         f"  {BOLD}p{RESET}rofile {BOLD}e{RESET}dit {FG_BRIGHT_BLACK}<options>{RESET}         - Edit your profile (e.g., -name, -email, --reset).\r\n"
         f"  {BOLD}s{RESET}ettings {FG_BRIGHT_BLACK}[pagesize|key]{RESET}        - View/change settings (e.g., public keys).\r\n"
+        f"  {BOLD}d{RESET}m {FG_BRIGHT_BLACK}[@<user>]{RESET}                   - {dm_help}\r\n"
         f"  {BOLD}h{RESET}elp                           - Show this excellent help message again.\r\n"
         f"  {BOLD}c{RESET}lear                          - Clear the screen.\r\n"
         f"  e{BOLD}x{RESET}it                           - Exit watch mode or disconnect from itter.sh.\r\n"
@@ -71,3 +78,28 @@ async def handle_clear(shell: "ItterShell"):
         )
     else:
         shell._prompt()
+
+
+# The itter program finds this in what itter sends, and opens the DMs. It is
+# an OSC sequence no terminal acts on, so nothing shows if it ever reaches one.
+DM_MARKER = "\x1b]7777;itter-client;{}\x07"
+
+
+async def handle_dm(shell: "ItterShell", raw_text: str):
+    """Opens the DMs in the itter program; with plain ssh, says how to get it."""
+    words = raw_text.split()
+    target = words[0].lstrip("@") if words else ""
+    if not re.fullmatch(r"[a-zA-Z0-9_]{3,20}", target):
+        target = ""
+    if getattr(shell, "via_program", False):
+        if shell._chan:
+            shell._chan.write(DM_MARKER.format("dm;@" + target if target else "dm"))
+        return
+    shell._write_to_channel(
+        "\r\nDirect messages on itter are end-to-end encrypted on your own computer,\r\n"
+        "so they need the itter program there: the same itter, with DMs added.\r\n"
+        "\r\n"
+        f"  {BOLD}{config.ITTER_CLIENT_INSTALL}{RESET}\r\n"
+        "\r\n"
+        f"Then run {BOLD}itter{RESET} instead of ssh, and type {BOLD}dm{RESET}.\r\n"
+    )

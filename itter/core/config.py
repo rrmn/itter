@@ -65,3 +65,11 @@ def validate_config():
             f'Generate it using: ssh-keygen -t ed25519 -f {SSH_HOST_KEY_PATH} -N ""\n'
         )
         sys.exit(1)
+
+# How people get the itter program (rrmn/itter-client). DMs are end-to-end
+# encrypted on the user's own computer, so they need it; `dm` shows this to
+# anyone who is connected with plain ssh.
+ITTER_CLIENT_INSTALL = os.getenv(
+    "ITTER_CLIENT_INSTALL",
+    "curl -fsSL https://github.com/rrmn/itter-client/releases/latest/download/install.sh | sh",
+)

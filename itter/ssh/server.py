@@ -289,6 +289,7 @@ class ItterSSHServer(asyncssh.SSHServer):
                 authenticated_key=self.submitted_public_key,
                 is_registration_flow=False,
                 registration_details=None,
+                client_version=self._conn.get_extra_info("client_version"),
             )
         else:
             # This is the problematic state: no registration, no current_username.

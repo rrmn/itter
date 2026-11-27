@@ -41,7 +41,8 @@ DM_HOST = "itter-dm"
 DM_PORT = 1
 
 DM_BANNER = (
-    "This entrance is for the itter DM program, not for a terminal.\r\n"
+    "This entrance is for the itter program, not for a terminal. Get it:\r\n"
+    "  " + config.ITTER_CLIENT_INSTALL + "\r\n"
     "Log in with your own username for itter itself.\r\n"
 )
 
