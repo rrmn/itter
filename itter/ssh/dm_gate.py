@@ -41,9 +41,9 @@ DM_HOST = "itter-dm"
 DM_PORT = 1
 
 DM_BANNER = (
-    "This entrance is for the itter program, not for a terminal. Get it:\r\n"
+    "Ehm... this entrance is for the itter client, not for humans. Get it:\r\n"
     "  " + config.ITTER_CLIENT_INSTALL + "\r\n"
-    "Log in with your own username for itter itself.\r\n"
+    "(For itter itself, log in with your own username.)\r\n"
 )
 
 CONNECT_TIMEOUT = 5.0  # seconds to reach the relay

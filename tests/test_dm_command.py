@@ -93,12 +93,12 @@ class DmCommandTest(unittest.TestCase):
         self.assertIn(config.ITTER_CLIENT_INSTALL, text)
         self.assertIn("end-to-end encrypted", text)
         self.assertIn("not in here", text)
-        self.assertIn("starts it", text)
+        self.assertIn("starts itter", text)
 
     def test_help_mentions_dm(self):
         for version, words in (
             ("SSH-2.0-itterclient_v0.1.0", "Esc comes back"),
-            ("SSH-2.0-OpenSSH_9.6", "need the itter program"),
+            ("SSH-2.0-OpenSSH_9.6", "need the itter client"),
         ):
             shell = shell_for(version)
             misc.show_help(shell)

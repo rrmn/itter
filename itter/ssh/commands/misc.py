@@ -19,9 +19,9 @@ def display_welcome_banner(shell: "ItterShell"):
 
 def show_help(shell: "ItterShell"):
     dm_help = (
-        "Your private messages, end-to-end encrypted (Esc comes back)."
+        "Your DMs, end-to-end encrypted (Esc comes back)."
         if getattr(shell, "via_program", False)
-        else "Private messages (need the itter program: type dm)."
+        else "Private messages (need the itter client: type dm)."
     )
     help_text = (
         f"\r\nitter.sh Commands:\r\n"
@@ -96,12 +96,11 @@ async def handle_dm(shell: "ItterShell", raw_text: str):
             shell._chan.write(DM_MARKER.format("dm;@" + target if target else "dm"))
         return
     shell._write_to_channel(
-        "\r\nDirect messages on itter are end-to-end encrypted on your own computer,\r\n"
-        "so they need the itter program there: the same itter, with DMs added.\r\n"
-        "Get it in a terminal on your computer (not in here):\r\n"
+        "\r\nDMs are end-to-end encrypted, so they don't work in plain ssh: they need\r\n"
+        "the itter client on your computer. (Same itter, plus DMs!)\r\n"
+        "Run this in a terminal on your computer, not in here:\r\n"
         "\r\n"
         f"  {BOLD}{config.ITTER_CLIENT_INSTALL}{RESET}\r\n"
         "\r\n"
-        f"It installs itter and starts it: type {BOLD}dm{RESET} there. From then on, run\r\n"
-        f"{BOLD}itter{RESET} instead of ssh.\r\n"
+        f"It starts itter when it's done. Then type {BOLD}dm{RESET}. Have fun!\r\n"
     )
