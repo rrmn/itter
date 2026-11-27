@@ -92,6 +92,8 @@ class DmCommandTest(unittest.TestCase):
         self.assertNotIn("\x1b]7777", text)
         self.assertIn(config.ITTER_CLIENT_INSTALL, text)
         self.assertIn("end-to-end encrypted", text)
+        self.assertIn("not in here", text)
+        self.assertIn("starts it", text)
 
     def test_help_mentions_dm(self):
         for version, words in (

@@ -98,8 +98,10 @@ async def handle_dm(shell: "ItterShell", raw_text: str):
     shell._write_to_channel(
         "\r\nDirect messages on itter are end-to-end encrypted on your own computer,\r\n"
         "so they need the itter program there: the same itter, with DMs added.\r\n"
+        "Get it in a terminal on your computer (not in here):\r\n"
         "\r\n"
         f"  {BOLD}{config.ITTER_CLIENT_INSTALL}{RESET}\r\n"
         "\r\n"
-        f"Then run {BOLD}itter{RESET} instead of ssh, and type {BOLD}dm{RESET}.\r\n"
+        f"It installs itter and starts it: type {BOLD}dm{RESET} there. From then on, run\r\n"
+        f"{BOLD}itter{RESET} instead of ssh.\r\n"
     )

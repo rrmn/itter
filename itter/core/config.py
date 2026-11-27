@@ -68,8 +68,9 @@ def validate_config():
 
 # How people get the itter program (rrmn/itter-client). DMs are end-to-end
 # encrypted on the user's own computer, so they need it; `dm` shows this to
-# anyone who is connected with plain ssh.
+# anyone who is connected with plain ssh. itter.sh/install redirects to
+# install.sh of the newest release, which installs itter and starts it.
 ITTER_CLIENT_INSTALL = os.getenv(
     "ITTER_CLIENT_INSTALL",
-    "curl -fsSL https://github.com/rrmn/itter-client/releases/latest/download/install.sh | sh",
+    "curl -fsSL https://itter.sh/install | sh",
 )

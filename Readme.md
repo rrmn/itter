@@ -30,11 +30,12 @@ Private, end-to-end encrypted DMs need the itter program on the user's own
 computer ([itter-client](https://github.com/rrmn/itter-client)):
 
 ```sh
-curl -fsSL https://github.com/rrmn/itter-client/releases/latest/download/install.sh | sh
-itter
+curl -fsSL https://itter.sh/install | sh
 ```
 
-It shows this app exactly as `ssh` does and adds the DMs: the command `dm`
+That installs the program and starts it; from then on it is `itter`.
+(`itter.sh/install` redirects to `install.sh` of the newest release.) It shows
+this app exactly as `ssh` does and adds the DMs: the command `dm`
 (or Ctrl-]) opens them. They cannot live in this app itself: whatever is
 typed into an SSH session passes through the server in the clear, and the
 keys have to stay on the user's device. The program says who it is in its
