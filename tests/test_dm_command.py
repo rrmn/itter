@@ -97,8 +97,8 @@ class DmCommandTest(unittest.TestCase):
 
     def test_help_mentions_dm(self):
         for version, words in (
-            ("SSH-2.0-itterclient_v0.1.0", "Esc comes back"),
-            ("SSH-2.0-OpenSSH_9.6", "need the itter client"),
+            ("SSH-2.0-itterclient_v0.1.0", "Open your DMs, or a chat with a user."),
+            ("SSH-2.0-OpenSSH_9.6", "Open your DMs (needs the itter client)."),
         ):
             shell = shell_for(version)
             misc.show_help(shell)

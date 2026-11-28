@@ -19,9 +19,9 @@ def display_welcome_banner(shell: "ItterShell"):
 
 def show_help(shell: "ItterShell"):
     dm_help = (
-        "Your DMs, end-to-end encrypted (Esc comes back)."
+        "Open your DMs, or a chat with a user."
         if getattr(shell, "via_program", False)
-        else "Private messages (need the itter client: type dm)."
+        else "Open your DMs (needs the itter client)."
     )
     help_text = (
         f"\r\nitter.sh Commands:\r\n"

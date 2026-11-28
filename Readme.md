@@ -27,7 +27,7 @@ It uses Python with `asyncssh` for the server and Supabase for the backend datab
 ## Direct messages
 
 *   **End-to-end encrypted DMs**: via the [itter client](https://github.com/rrmn/itter-client). Get it with `curl -fsSL https://itter.sh/install | sh` (installs it and starts it).
-*   **Same itter, plus DMs**: the client shows this app just like ssh does. `dm` (or Ctrl-]) opens the DMs, Esc comes back.
+*   **Same itter, plus DMs**: the client shows this app just like ssh does. `dm` (or Ctrl-]) opens the DMs.
 *   **Why not in here?**: anything typed into an SSH session passes the server in the clear. The keys have to stay on the user's computer.
 *   **How it's wired**: the client says who it is in its SSH version string, and `dm [@user]` answers it with a marker that opens its DM view (`itter/ssh/commands/misc.py`). With plain ssh, `dm` says how to get the client (`ITTER_CLIENT_INSTALL` in `.env` changes that line).
 *   **The DM entrance**: with `DM_RELAY_ADDR` set (e.g. `DM_RELAY_ADDR=127.0.0.1:8081` in `.env`), the SSH user `dm` gets no login and no shell, just channels to the DM relay (`itter-relay -proxy-protocol`, from itter-client). The relay runs on this machine, checks every request itself and stores ciphertext only. Without `DM_RELAY_ADDR`, the entrance stays closed. Code: `itter/ssh/dm_gate.py`.
