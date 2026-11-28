@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, List
 
 import itter.data.database as db
 import itter.core.utils as utils
+import itter.services.realtime_manager as realtime_manager
 import itter.core.config as config
 from itter.core.utils import BOLD, RESET, FG_RED
 
@@ -37,6 +38,9 @@ async def handle_eet(
             shell._client_ip,
         )
         shell._write_to_channel("Eet posted!")
+        realtime_manager.new_post(
+            {"username": shell.username, "content": content}, author=shell.username
+        )
         if shell._is_watching_timeline:
             utils.debug_log(
                 "Eet posted while watching, triggering immediate timeline refresh."

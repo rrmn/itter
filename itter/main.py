@@ -5,7 +5,6 @@ import traceback
 import typer
 from typing import Dict, Optional
 from supabase import create_client, Client
-from realtime import AsyncRealtimeClient
 
 import itter.core.config as config
 import itter.core.utils as utils
@@ -23,9 +22,8 @@ active_sessions_ref: Optional[Dict[str, "ItterShell"]] = None
 
 # --- Initialization ---
 def initialize_clients():
-    """Initialize Supabase and Realtime clients."""
+    """Initialize the Supabase client and live timelines."""
     supabase_client: Optional[Client] = None
-    rt_client: Optional[AsyncRealtimeClient] = None
     try:
         utils.debug_log("Creating Supabase client...")
         supabase_client = create_client(config.SUPABASE_URL, config.SUPABASE_KEY)
@@ -35,29 +33,14 @@ def initialize_clients():
         sys.stderr.write(f"[FATAL ERROR] Unable to create Supabase client: {e}\n")
         sys.exit(1)
 
-    try:
-        utils.debug_log("Creating Realtime client...")
-        # Ensure realtime client is created correctly
-        rt_client = AsyncRealtimeClient(config.SUPABASE_WSURL, config.SUPABASE_KEY)
-        # Pass client and sessions dict
-        realtime_manager.init_realtime(
-            rt_client, active_sessions
-        )
-        utils.debug_log(
-            "Realtime client created and Realtime manager module initialized."
-        )
-    except Exception as e:
-        sys.stderr.write(f"[FATAL ERROR] Unable to create Realtime client: {e}\n")
-        sys.exit(1)
+    # Live timelines: the server tells watching sessions about new eets itself.
+    realtime_manager.init_realtime(active_sessions)
 
 
 # --- Main Server Loop ---
 async def main_server_loop():
     """Initializes and runs the main application components."""
     utils.debug_log("Starting main server loop...")
-    # Start Realtime listener (connects, subscribes, and listens in background)
-    await realtime_manager.start_realtime()
-    
     # Start SSH server (listens for connections)
     await ssh_server.start_ssh_server(active_sessions)
 
@@ -111,7 +94,7 @@ if __name__ == "__main__":
         cli_app(args=cli_app_args)
     else:
         utils.debug_log("Running in Server mode.")
-        initialize_clients()  # Initialize Supabase & Realtime
+        initialize_clients()  # Initialize Supabase and live timelines
         try:
             asyncio.run(main_server_loop())
         except KeyboardInterrupt:
@@ -122,8 +105,4 @@ if __name__ == "__main__":
             )
             traceback.print_exc()
         finally:
-            # Check the client exists on the manager module before trying to close
-            if realtime_manager.rt_client and realtime_manager.rt_client.is_connected:
-                utils.debug_log("Closing Realtime connection...")
-                asyncio.run(realtime_manager.rt_client.close())
             utils.debug_log("itter.sh has exited.")
