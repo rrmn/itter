@@ -160,7 +160,7 @@ smoke() (
 	as alice read | tee "$T/out"; expect "hi back"
 	as alice status | tee "$T/out"; expect "connected, it knows this device"
 	as alice sn @bob
-	echo YES | ITTER_DIR="$T/alice" "$BIN/itter" verify @bob | tee "$T/out"; expect "marked as verified"
+	echo YES | ITTER_DIR="$T/alice" "$BIN/itter" verify @bob | tee "$T/out"; expect "Verified. It's really @bob."
 
 	echo; echo "--- six itter processes at once on one vault (file locking)"
 	pids=

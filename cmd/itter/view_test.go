@@ -7,9 +7,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -201,35 +204,43 @@ func TestViewSwitching(t *testing.T) {
 	if strings.Contains(out.String(), "7777") {
 		t.Fatal("the marker reached the screen")
 	}
-	// While they are open, itter's output is kept back...
+	// From the marker on, itter's output is kept back: its next prompt comes
+	// in the same breath, and the chat goes on the lines before it...
 	io.WriteString(itterW, "new eet from carol")
 	time.Sleep(50 * time.Millisecond)
 	if strings.Contains(out.String(), "carol") {
-		t.Fatal("itter wrote over the DM view")
+		t.Fatal("itter wrote into the chat")
 	}
 	// ...and shown after.
 	closeDMs <- struct{}{}
 	eventually(t, "held output shown", func() bool { return strings.Contains(out.String(), "new eet from carol") })
 	eventually(t, "itter told the size", func() bool { rmu.Lock(); defer rmu.Unlock(); return resizes > 0 })
 
-	// Ctrl-] opens them too; what was typed before it still goes to itter.
+	// Ctrl-] types dm: the line being typed is dropped, and itter answers
+	// like it does when the user types it.
 	typed <- []byte("ab\x1dcd")
+	eventually(t, "Ctrl-] typed dm", func() bool { return strings.HasSuffix(toItter.String(), "ab\x15dm\r") })
+	shown := len(out.String())
+	io.WriteString(itterW, "\r\n"+markerStart+"dm\a(alice)itter> ")
 	if target := <-opened; target != "" {
 		t.Fatalf("opened with %q", target)
 	}
-	eventually(t, "keys before Ctrl-]", func() bool { return strings.HasSuffix(toItter.String(), "ab") })
+	if got := out.String()[shown:]; got != "\r\n" {
+		t.Fatalf("on screen before the DMs: %q, want only the line break before the marker", got)
+	}
 	closeDMs <- struct{}{}
+	eventually(t, "the prompt after the DMs", func() bool { return strings.Contains(out.String()[shown:], "(alice)itter> ") })
 
 	// New DMs: the title says so, and the bell rings once.
 	before := len(out.String())
-	v.setUnread(2)
+	v.setUnread(2, nil)
 	eventually(t, "title", func() bool {
 		return strings.Contains(out.String()[before:], "\x1b]0;itter — 2 new DMs (type dm)\a\a")
 	})
 	// Not in the middle of an escape sequence from itter, though.
 	io.WriteString(itterW, "\x1b[3")
 	eventually(t, "partial sequence shown", func() bool { return strings.HasSuffix(out.String(), "\x1b[3") })
-	v.setUnread(3)
+	v.setUnread(3, nil)
 	time.Sleep(30 * time.Millisecond)
 	if !strings.HasSuffix(out.String(), "\x1b[3") {
 		t.Fatal("the title went into the middle of itter's escape sequence")
@@ -356,5 +367,193 @@ func TestLoginOrSignUp(t *testing.T) {
 	_, err = loginOrSignUp(tun, "taken", keys, answers("y\n"), true)
 	if err == nil || !strings.Contains(explainLocal(err), "already taken") {
 		t.Fatalf("taken name: %v", err)
+	}
+}
+
+// In watch, the number of new DMs goes next to the names in the sidebar,
+// where itter's markers say they are; whoever else wrote goes below them.
+func TestSidebarNumbers(t *testing.T) {
+	mark := func(body string) string { return markerStart + body + "\a" }
+	yellow := func(s string) string { return FgBrightYellow + s + Reset }
+	watch := "\x1b[2J\x1b[H--- All Eets ---\r\n(the watch screen)\r\nLive updating All Eets...\r\n(alice)itter> " +
+		mark("soul;4;alice") + mark("soul;5;bob") + mark("soul;6;mira") + mark("souls;76;25;4;25")
+
+	var out bytes.Buffer
+	v := newView(&out, io.Discard)
+	itter := func(s string) { v.scan.feed([]byte(s), v.write, v.marker) }
+	since := func(f func()) string {
+		n := out.Len()
+		f()
+		return strings.ReplaceAll(out.String()[n:], "\x1b]0;"+titleText(v.unread)+"\a", "")
+	}
+
+	v.setUnread(4, map[string]int{"bob": 1, "mira": 2, "kim": 1})
+	got := since(func() { itter(watch) })
+	want := strings.ReplaceAll(strings.ReplaceAll(watch, markerStart, "\x00"), "\a", "") // the screen...
+	want = want[:strings.Index(want, "\x00")] +
+		"\x1b7" + // ...then the numbers
+		"\x1b[5;82H" + yellow(" (1)") +
+		"\x1b[6;83H" + yellow(" (2)") +
+		"\x1b[8;76H" + FgBrightBlk + "  @kim" + Reset + yellow(" (1)") +
+		"\x1b8"
+	if got != want {
+		t.Fatalf("watch with new DMs:\n%q\nwant\n%q", got, want)
+	}
+
+	// Read: what was there comes back, the rest is drawn again.
+	got = since(func() { v.setUnread(2, map[string]int{"mira": 2}) })
+	want = "\x1b7\x1b[5;82H    \x1b[6;83H    \x1b[8;76H          \x1b[6;83H" + yellow(" (2)") + "\x1b8"
+	if got != want {
+		t.Fatalf("after reading:\n%q\nwant\n%q", got, want)
+	}
+
+	// Typing at the prompt doesn't move the screen; Enter does: from then on,
+	// nothing is drawn until itter draws watch again.
+	itter("eet hi")
+	if got := since(func() { v.setUnread(3, map[string]int{"mira": 3}) }); !strings.Contains(got, yellow(" (3)")) {
+		t.Fatalf("while typing: %q", got)
+	}
+	itter("\r\nEet posted!")
+	if got := since(func() { v.setUnread(4, map[string]int{"mira": 4}) }); got != "" {
+		t.Fatalf("after the screen moved: %q", got)
+	}
+	if got := since(func() { itter(watch) }); !strings.HasSuffix(got, "\x1b7\x1b[6;83H"+yellow(" (4)")+"\x1b8") {
+		t.Fatalf("watch drawn again: %q", got)
+	}
+
+	// A long name: the number goes over its end, and the end comes back.
+	long := "abcdefghijklmnopqrst"
+	v.setUnread(12, map[string]int{long: 12})
+	got = since(func() {
+		itter("\x1b[2J\x1b[H(watch)\r\n(alice)itter> " + mark("soul;4;"+long) + mark("souls;76;25;4;25"))
+	})
+	if !strings.HasSuffix(got, "\x1b7\x1b[4;95H"+yellow(" (12)")+"\x1b8") {
+		t.Fatalf("long name: %q", got)
+	}
+	if got := since(func() { v.setUnread(0, nil) }); got != "\x1b7\x1b[4;95Hqrst \x1b8" {
+		t.Fatalf("long name, read: %q", got)
+	}
+
+	// During a chat, watch is drawn again behind it: shown, with its numbers,
+	// when the chat is over.
+	v.setUnread(1, map[string]int{"bob": 1})
+	v.mu.Lock()
+	v.inDMs = true
+	v.mu.Unlock()
+	if got := since(func() { itter(watch) }); got != "" {
+		t.Fatalf("written during a chat: %q", got)
+	}
+	if got := since(v.back); !strings.HasSuffix(got, "(alice)itter> \x1b7\x1b[5;82H"+yellow(" (1)")+"\x1b8") {
+		t.Fatalf("after the chat: %q", got)
+	}
+
+	// Markers that make no sense are ignored.
+	for _, arg := range []string{"x;bob", "4;b", "4;bob;x", "0;bob", "4;bob\x1b[2J"} {
+		if s, ok := parseSoul(arg); ok {
+			t.Errorf("soul %q accepted: %+v", arg, s)
+		}
+	}
+	for _, arg := range []string{"76;25;4", "76;5;4;25", "0;25;4;25", "76;25;4;x", "76;25;4;25;1"} {
+		if sb, ok := parseSidebar(arg, nil); ok {
+			t.Errorf("sidebar %q accepted: %+v", arg, sb)
+		}
+	}
+	// Names outside the sidebar's rows are not its names.
+	sb, ok := parseSidebar("76;25;4;2", []soul{{3, "ann"}, {4, "bob"}, {5, "cat"}, {6, "dan"}})
+	if !ok || !reflect.DeepEqual(sb.souls, []soul{{4, "bob"}, {5, "cat"}}) {
+		t.Fatalf("sidebar: %+v", sb)
+	}
+}
+
+// The numbers are only drawn while the names are where itter said: not once
+// the prompt's line wrapped and moved the screen up, nor after a resize.
+func TestSidebarMoved(t *testing.T) {
+	mark := func(body string) string { return markerStart + body + "\a" }
+	yellow := func(s string) string { return FgBrightYellow + s + Reset }
+	prompt := "(alice)itter> "
+	watch := func(typed string) string {
+		return "\x1b[2J\x1b[H(the watch screen)\r\n" + prompt + typed + mark("soul;5;bob") + mark("souls;76;25;4;25")
+	}
+
+	var out bytes.Buffer
+	v := newView(&out, io.Discard)
+	v.resize = func() {}
+	itter := func(s string) { v.scan.feed([]byte(s), v.write, v.marker) }
+	title := regexp.MustCompile("\x1b\\]0;[^\a]*\a")
+	drawn := func(f func()) string {
+		n := out.Len()
+		f()
+		return title.ReplaceAllString(out.String()[n:], "")
+	}
+	bob := 0
+	news := func() string { // bob writes again: what is drawn
+		bob++
+		return drawn(func() { v.setUnread(bob, map[string]int{"bob": bob}) })
+	}
+	number := func(n int) string { return fmt.Sprintf("\x1b[5;82H%s\x1b8", yellow(fmt.Sprintf(" (%d)", n))) }
+
+	itter(watch(""))
+	if got := news(); !strings.HasSuffix(got, number(1)) {
+		t.Fatalf("watch: %q", got)
+	}
+	// Typing: itter draws the line again for each key.
+	itter("\r" + prompt + "eet hi\x1b[K\x1b[2D")
+	if got := news(); !strings.HasSuffix(got, number(2)) {
+		t.Fatalf("typing: %q", got)
+	}
+	// At the last column the cursor waits to wrap: drawn once it's back.
+	long := strings.Repeat("x", 100-len(prompt))
+	itter("\r" + prompt + long + "\x1b[K")
+	if got := news(); got != "" {
+		t.Fatalf("at the last column: %q", got)
+	}
+	if got := drawn(func() { itter("\r" + prompt + long[1:] + "\x1b[K") }); !strings.HasSuffix(got, number(3)) {
+		t.Fatalf("one back: %q", got)
+	}
+	// One more: the line wraps, the screen moves up.
+	itter("\r" + prompt + long + "y\x1b[K")
+	if got := news(); got != "" {
+		t.Fatalf("after the line wrapped: %q", got)
+	}
+	// Watch drawn with that long line: nothing either.
+	itter(watch(long + "y"))
+	if got := news(); got != "" {
+		t.Fatalf("watch with a wrapped line: %q", got)
+	}
+	// Drawn with a short one: there. Then a resize: gone.
+	itter(watch("eet hi"))
+	if got := news(); !strings.HasSuffix(got, number(6)) {
+		t.Fatalf("watch again: %q", got)
+	}
+	v.resized()
+	if got := news(); got != "" {
+		t.Fatalf("after a resize: %q", got)
+	}
+}
+
+func TestCursorColumn(t *testing.T) {
+	for _, c := range []struct {
+		in           string
+		col, lineMax int
+	}{
+		{"abc", 3, 3},
+		{"abc\r", 0, 3},
+		{"abc\r\n", 0, 0},
+		{"\x1b[31mab\x1b[0m", 2, 2},
+		{"(alice)itter> eet hi\x1b[K\x1b[2D", 18, 20},
+		{"über", 5, 5}, // maybe wide: counts 2
+		{"ab\x1b[3Cc", 6, 6},
+		{"abcdef\x1b[3G", 2, 6},
+		{"abcdef\x1b[5;3H", 2, 2},
+		{"ab\tc", 9, 9},
+		{"abc\b\bx", 2, 3},
+		{"abc\x1b]0;a title\aZ", 4, 4},
+		{"abc\x1bEd", 1, 1},
+	} {
+		var a ansiTracker
+		a.feed([]byte(c.in))
+		if a.col != c.col || a.lineMax != c.lineMax {
+			t.Errorf("%q: column %d, line to %d; want %d, %d", c.in, a.col, a.lineMax, c.col, c.lineMax)
+		}
 	}
 }

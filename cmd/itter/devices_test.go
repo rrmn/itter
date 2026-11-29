@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -162,7 +161,7 @@ func TestLinkedDevices(t *testing.T) {
 		expectTexts(t, alice.pull("bob"), "and again")
 		expectTexts(t, laptop.pull("bob"), "and again")
 		all := strings.Join(render(bob.app().v.GetMessages("alice")), "\n")
-		if strings.Count(all, "linked a new device") != 1 || strings.Contains(all, "IDENTITY CHANGED") {
+		if strings.Count(all, "added a device") != 1 || strings.Contains(all, "IDENTITY CHANGED") {
 			t.Fatalf("bob should be told once about the device and not about an identity change:\n%s", all)
 		}
 		if got := bob.app().safetyNumber(alice.app().v.AccountIdentity()); got != sn {
@@ -235,8 +234,8 @@ func TestLinkedDevices(t *testing.T) {
 		laptop.mustSend("carol", "hi, alice here (from the laptop)")
 		got := carol.pull("alice")
 		expectTexts(t, got, "hi, alice here (from the laptop)")
-		if !strings.Contains(notices(got), "New conversation") {
-			t.Fatalf("no first-contact notice: %q", got)
+		if n := notices(got); n != "" {
+			t.Fatalf("a first hello came with a notice: %q", n)
 		}
 		info, known := carol.app().v.ContactInfo("alice")
 		if !known || !pqc.IdentityEqual(info.Identity, alice.app().v.AccountIdentity()) {
@@ -355,7 +354,7 @@ func TestIgnore(t *testing.T) {
 	bob.mustSend("alice", "hi alice")
 
 	msg, err := alice.app().setIgnore("@Mallory", true)
-	if err != nil || !strings.Contains(msg, "Ignoring @mallory") {
+	if err != nil || !strings.Contains(msg, "Okay, @mallory will now be ignored") {
 		t.Fatalf("ignore: %q, %v", msg, err)
 	}
 	if got := alice.pull("mallory"); len(got) != 0 {
@@ -427,8 +426,8 @@ func TestIgnoredBeforeTheFirstMessage(t *testing.T) {
 	pqc.ReattachFirst = first
 	got = alice.pull("dave")
 	expectTexts(t, got, "fourth")
-	if !strings.Contains(notices(got), "New conversation") {
-		t.Fatalf("no first-contact notice: %q", got)
+	if _, known := alice.app().v.ContactInfo("dave"); !known || notices(got) != "" {
+		t.Fatalf("dave is not on record now (%v), or came with a notice: %q", known, got)
 	}
 	dave.mustSend("alice", "fifth") // and not on every message from then on
 	msgs, _ := w.mem.Messages("mem-alice", alice.app().v.DeviceID(), "dave", 10)
@@ -461,61 +460,60 @@ func TestWritingSetsUpTheMissingSession(t *testing.T) {
 	expectTexts(t, alice.pull("dave"), "second, again")
 }
 
-func TestShellDevicesAndIgnore(t *testing.T) {
+// Devices are looked after from the command line. A chat knows one thing of
+// the kind: /ignore, for the one it is with.
+func TestDevicesAndIgnore(t *testing.T) {
 	w := newWorld(t)
 	alice, bob := w.ready(t, "alice"), w.ready(t, "bob")
 	bob.mustSend("alice", "hi")
-	s := newShell(t, alice)
 	alice.pull("bob")
-	s.feed(pollMsg{})
+	run := func(fn func() error) string {
+		t.Helper()
+		alice.use()
+		out, err := capture(fn)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return out
+	}
 
-	s.line("/devices")
-	s.wantView("first device (holds the account identity) · this one")
-	s.wantView("To add one: run `itter link alice` on the new device.")
-	s.line("/approve not-a-code")
-	s.wantView("Usage: /approve <code>")
-	s.line("/unlink")
-	s.wantView("Usage: /unlink <device id>")
+	out := run(cmdDevices)
+	for _, want := range []string{"first device (holds the account identity) · this one", "To add one: run `itter link alice` on the new device."} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("itter devices does not say %q:\n%s", want, out)
+		}
+	}
+	if _, err := capture(func() error { return cmdUnlink(nil) }); err == nil || !strings.Contains(err.Error(), "usage: itter unlink <device id>") {
+		t.Fatalf("itter unlink without an id: %v", err)
+	}
 
-	// A new device is let in from inside the shell.
 	laptop := alice.second(t)
-	w.linkWith(t, alice, laptop, func(code []byte) error {
-		// Asked for like this, the shell explains what it means and wants a word more.
-		s.line("/approve " + api.FormatRecovery(code))
-		if !strings.Contains(s.view(), "This lets another device read and send @alice's DMs") || strings.Contains(s.view(), "Linked device") {
-			t.Fatalf("approve without confirmation:\n%s", s.view())
-		}
-		s.line("/approve " + api.FormatRecovery(code) + " LINK")
-		if !strings.Contains(s.view(), "Linked device") {
-			return errors.New(s.view())
-		}
-		return nil
-	})
-	s.line("/clear")
-	s.line("/devices")
-	s.wantView("linked device")
-	s.wantNoView("To add one")
+	w.link(t, alice, laptop)
+	if out = run(cmdDevices); !strings.Contains(out, "linked device") || strings.Contains(out, "To add one") {
+		t.Fatalf("itter devices with a linked device:\n%s", out)
+	}
 
-	s.line("/ignore @bob")
-	s.wantView("Ignoring @bob: their DMs no longer reach you, and they are not told.")
-	s.line("/clear")
-	s.line("/ignore")
-	s.wantView("You ignore: @bob")
+	c := newChatT(t, alice, "bob")
+	c.line("/ignore")
+	c.want("Okay, @bob will now be ignored. Their DMs won't reach you. Phew.")
 	bob.mustSend("alice", "hello?")
 	if got := alice.pull("bob"); len(texts(got)) != 0 {
 		t.Fatalf("an ignored sender got through: %q", got)
 	}
-	s.line("/unignore @bob")
-	s.wantView("No longer ignoring @bob.")
-	s.line("/clear")
-	s.line("/ignore")
-	s.wantView("You ignore nobody.")
+	c.line("/unignore")
+	c.want("Okay, @bob is forgiven. Their DMs reach you again.")
+	if n := strings.Count(c.screen(), "Okay, @bob"); n != 2 { // each answered once
+		t.Fatalf("ignoring was talked about %d times:\n%s", n, c.screen())
+	}
 
-	s.line("/unlink " + laptop.app().v.DeviceID()[:6])
-	s.wantView("is unlinked: it no longer receives your messages")
-	s.line("/clear")
-	s.line("/devices")
-	s.wantView("To add one")
+	id := laptop.app().v.DeviceID()[:6]
+	out = run(func() error { return cmdUnlink([]string{id}) })
+	if !strings.Contains(out, "is unlinked: it no longer receives your messages") {
+		t.Fatalf("itter unlink:\n%s", out)
+	}
+	if out = run(cmdDevices); !strings.Contains(out, "To add one") {
+		t.Fatalf("itter devices after unlinking:\n%s", out)
+	}
 }
 
 // junk fills the relay's queue for one device of an account with n messages

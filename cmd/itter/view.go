@@ -5,13 +5,16 @@ package main
 //
 // itter's screen is passed through untouched. Two things are added:
 //
-//   - The itter command `dm` opens the DM view: itter sees that this program
-//     is connected and answers with a private marker instead of text (see
-//     markerStart). Ctrl-] does the same. In the DM view, Esc or Ctrl-]
-//     comes back. The DM view draws on the terminal's alternate screen, so
-//     itter's screen is still there afterwards, and what itter sent in the
-//     meantime is shown then.
-//   - New DMs show in the terminal's title, with one ring of its bell.
+//   - The itter command `dm`: itter sees that this program is connected and
+//     answers with a private marker instead of text (see markerStart). From
+//     there on this program has the terminal: `dm` prints the new DMs,
+//     `dm @user` is the chat with them, in the same terminal, on the lines
+//     that follow. What itter sends in the meantime (its next prompt) is
+//     shown when that is over. Ctrl-] types dm for the user.
+//   - New DMs show in the terminal's title, with one ring of its bell. In
+//     watch, the sidebar has the number of new DMs next to the names, as in
+//     "@mira (2)": itter says where the names are (see sidebar), the program
+//     writes the numbers there. itter never knows about DMs.
 //
 // Nothing about the DMs goes to itter: they are encrypted on this device and
 // travel through the DM relay, as always.
@@ -22,9 +25,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,7 +49,7 @@ const (
 	switchKey   = 0x1d // Ctrl-]
 	markerStart = "\x1b]7777;itter-client;"
 	markerMax   = 128     // longest marker body accepted
-	heldLimit   = 4 << 20 // itter output kept while the DMs are open
+	heldLimit   = 4 << 20 // itter output kept while a chat is open
 	accountFile = "account"
 )
 
@@ -132,6 +138,137 @@ func parseMarker(body string) (target string, ok bool) {
 	return name, true
 }
 
+// --- the numbers in watch's sidebar ---
+
+// sidebar is the list of names that itter's watch screen shows on the right,
+// where itter's markers say it is: "soul;<row>;<name>" for each name, then
+// "souls;<column>;<width>;<top row>;<rows>". Rows and columns count from 1.
+type sidebar struct {
+	col, width, top, rows int
+	souls                 []soul
+}
+
+// right is the sidebar's last column: the terminal's width.
+func (sb *sidebar) right() int { return sb.col + sb.width - 1 }
+
+type soul struct {
+	row  int
+	name string
+}
+
+// spot is a place in the sidebar that was written to, and what itter had
+// there.
+type spot struct {
+	row, col int
+	was      string
+}
+
+func parseSoul(arg string) (soul, bool) {
+	r, name, _ := strings.Cut(arg, ";")
+	row, err := strconv.Atoi(r)
+	if err != nil || row < 1 || row > 1000 || !api.ValidUsername(name) {
+		return soul{}, false
+	}
+	return soul{row, name}, true
+}
+
+func parseSidebar(arg string, souls []soul) (*sidebar, bool) {
+	f := strings.Split(arg, ";")
+	if len(f) != 4 {
+		return nil, false
+	}
+	var n [4]int
+	for i, s := range f {
+		v, err := strconv.Atoi(s)
+		if err != nil || v < 1 || v > 1000 {
+			return nil, false
+		}
+		n[i] = v
+	}
+	sb := &sidebar{col: n[0], width: n[1], top: n[2], rows: n[3]}
+	if sb.width < 12 {
+		return nil, false
+	}
+	for _, s := range souls {
+		if s.row >= sb.top && s.row < sb.top+sb.rows {
+			sb.souls = append(sb.souls, s)
+		}
+	}
+	return sb, true
+}
+
+// draw puts back what was drawn before, then the numbers: right after a name
+// on the list, " (2)"; whoever else wrote below the list, after a blank row,
+// as "  @kim (1)". The cursor ends where it was. "" when there is nothing to
+// do.
+func (sb *sidebar) draw(from map[string]int, before []spot) (string, []spot) {
+	var b strings.Builder
+	for _, s := range before {
+		fmt.Fprintf(&b, "\x1b[%d;%dH%s", s.row, s.col, s.was)
+	}
+	count := map[string]int{}
+	for name, n := range from {
+		if n > 0 {
+			count[strings.ToLower(name)] = n
+		}
+	}
+	var drawn []spot
+	last := sb.col + sb.width - 2 // itter keeps the sidebar's last column free
+	bottom := sb.top - 1
+	for _, s := range sb.souls {
+		bottom = max(bottom, s.row)
+		n := count[strings.ToLower(s.name)]
+		delete(count, strings.ToLower(s.name))
+		if n == 0 {
+			continue
+		}
+		text := fmt.Sprintf(" (%d)", n)
+		at := sb.col + 3 + len(s.name) // right after "* @name"
+		if at+len(text)-1 > last {
+			at = last - len(text) + 1 // a long name: over its end
+		}
+		row := "  @" + s.name + strings.Repeat(" ", sb.width)
+		fmt.Fprintf(&b, "\x1b[%d;%dH%s%s%s", s.row, at, FgBrightYellow, text, Reset)
+		drawn = append(drawn, spot{s.row, at, row[at-sb.col : at-sb.col+len(text)]})
+	}
+	var others []string
+	for name := range count {
+		others = append(others, name)
+	}
+	sort.Strings(others)
+	row := bottom + 2
+	if bottom < sb.top {
+		row = sb.top
+	}
+	for _, name := range others {
+		if row >= sb.top+sb.rows {
+			break
+		}
+		for k, n := range from { // itter's spelling
+			if strings.EqualFold(k, name) && n > 0 {
+				name = k
+			}
+		}
+		text := fmt.Sprintf(" (%d)", count[strings.ToLower(name)])
+		label := "  @" + name
+		if room := sb.width - 1 - len(text); len(label) > room {
+			label = label[:room]
+		}
+		fmt.Fprintf(&b, "\x1b[%d;%dH%s%s%s%s%s%s", row, sb.col, FgBrightBlk, label, Reset, FgBrightYellow, text, Reset)
+		drawn = append(drawn, spot{row, sb.col, strings.Repeat(" ", len(label)+len(text))})
+		row++
+	}
+	if b.Len() == 0 {
+		return "", drawn
+	}
+	return "\x1b7" + b.String() + "\x1b8", drawn
+}
+
+// moves is whether b moves what is on the screen: a new line, or clearing it.
+func moves(b []byte) bool {
+	return bytes.IndexByte(b, '\n') >= 0 || bytes.Contains(b, []byte("\x1b[2J")) || bytes.Contains(b, []byte("\x1bc"))
+}
+
 // --- where itter's output stands ---
 
 // ansiTracker follows itter's output through escape sequences and UTF-8, so
@@ -140,6 +277,12 @@ func parseMarker(body string) (target string, ok bool) {
 type ansiTracker struct {
 	state int
 	utf8  int // continuation bytes still to come
+
+	// The cursor's column on its line, as far as can be told (a character
+	// that isn't ASCII counts as two: it may be a wide one), and how far
+	// right the line went: past the terminal's width, it wrapped.
+	col, lineMax int
+	params       []byte // of the CSI sequence being read
 }
 
 const (
@@ -160,29 +303,51 @@ func (a *ansiTracker) feed(b []byte) {
 				a.state, a.utf8 = stEsc, 0
 			case c >= 0xc0 && c <= 0xdf:
 				a.utf8 = 1
+				a.advance(2)
 			case c >= 0xe0 && c <= 0xef:
 				a.utf8 = 2
+				a.advance(2)
 			case c >= 0xf0 && c <= 0xf7:
 				a.utf8 = 3
+				a.advance(2)
 			case c >= 0x80 && c <= 0xbf:
 				a.utf8 = max(0, a.utf8-1)
 			default:
 				a.utf8 = 0
+				switch {
+				case c >= 0x20 && c < 0x7f:
+					a.advance(1)
+				case c == '\r':
+					a.col = 0
+				case c == '\n' || c == 0x0b || c == 0x0c:
+					a.lineMax = a.col // the next line
+				case c == '\b':
+					a.col = max(0, a.col-1)
+				case c == '\t':
+					a.advance(8 - a.col%8)
+				}
 			}
 		case stEsc:
 			switch c {
 			case '[':
-				a.state = stCSI
+				a.state, a.params = stCSI, a.params[:0]
 			case ']', 'P', 'X', '^', '_':
 				a.state = stString
 			case '(', ')', '*', '+', '-', '.', '/', '#', '%', ' ':
 				a.state = stOneMore
+			case 'c', 'E': // reset; the next line's start
+				a.state, a.col, a.lineMax = stGround, 0, 0
+			case 'D', 'M': // a line down, up
+				a.state, a.lineMax = stGround, a.col
 			default:
 				a.state = stGround
 			}
 		case stCSI:
 			if c >= 0x40 && c <= 0x7e {
 				a.state = stGround
+				a.csi(c)
+			} else if len(a.params) < 32 {
+				a.params = append(a.params, c)
 			}
 		case stString:
 			switch c {
@@ -205,6 +370,39 @@ func (a *ansiTracker) feed(b []byte) {
 
 func (a *ansiTracker) safe() bool { return a.state == stGround && a.utf8 == 0 }
 
+func (a *ansiTracker) advance(n int) {
+	a.col += n
+	a.lineMax = max(a.lineMax, a.col)
+}
+
+// csi follows the cursor through the CSI sequence that ends with c.
+func (a *ansiTracker) csi(c byte) {
+	n := func(i int) int { // its i-th number, 1 if none
+		p := strings.Split(string(a.params), ";")
+		if i < len(p) {
+			if v, err := strconv.Atoi(p[i]); err == nil && v > 0 {
+				return min(v, 1<<16)
+			}
+		}
+		return 1
+	}
+	switch c {
+	case 'C':
+		a.col += n(0)
+	case 'D':
+		a.col = max(0, a.col-n(0))
+	case 'G', '`':
+		a.col = n(0) - 1
+	case 'H', 'f':
+		a.col = n(1) - 1
+		a.lineMax = a.col
+	case 'E', 'F':
+		a.col, a.lineMax = 0, 0
+	case 'A', 'B', 'd', 'e':
+		a.lineMax = a.col
+	}
+}
+
 // --- the view ---
 
 // view connects the terminal with itter's session.
@@ -225,6 +423,15 @@ type view struct {
 	unread     int
 	titleDirty bool
 	ring       bool
+
+	// the number of new DMs next to the names in watch's sidebar
+	from     map[string]int // new DMs, by who sent them
+	souls    []soul         // what itter said so far about the next sidebar
+	side     *sidebar       // where it is on screen now; nil: not there
+	drawn    []spot         // what was written into it
+	sideDue  bool           // the numbers are to be drawn when it can be done
+	heldSide *sidebar       // came with what was held during the DMs, at heldAt
+	heldAt   int
 
 	switchCh chan string
 }
@@ -249,7 +456,11 @@ func (v *view) write(b []byte) {
 	}
 	v.out.Write(b)
 	v.ansi.feed(b)
+	if v.side != nil && (moves(b) || v.ansi.lineMax > v.side.right()) {
+		v.side, v.drawn = nil, nil // the sidebar isn't where it was anymore
+	}
 	v.maybeTitle()
+	v.maybeSide()
 }
 
 // maybeTitle updates the title if it is due and the output is at a place
@@ -270,6 +481,35 @@ func (v *view) maybeTitle() {
 	io.WriteString(v.out, b.String())
 }
 
+// resized is told that the terminal changed size.
+func (v *view) resized() {
+	v.mu.Lock()
+	v.side, v.drawn = nil, nil // the terminal may have moved things around
+	v.mu.Unlock()
+	v.resize()
+}
+
+// back shows what itter sent while the DMs were open, now that they are
+// done: its next prompt, or the watch screen drawn again.
+func (v *view) back() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.inDMs = false
+	held, dropped, side := v.held, v.dropped, v.heldSide
+	v.held, v.dropped, v.heldSide = nil, false, nil
+	if dropped {
+		io.WriteString(v.out, "\r\n[itter sent more than could be kept during that chat: type clear to redraw]\r\n")
+	}
+	v.out.Write(held)
+	v.ansi.feed(held)
+	if side != nil && !dropped && v.heldAt <= len(held) && !moves(held[v.heldAt:]) && v.ansi.lineMax <= side.right() {
+		v.side, v.drawn, v.sideDue = side, nil, true
+	}
+	v.titleDirty = true
+	v.maybeTitle()
+	v.maybeSide()
+}
+
 func titleText(unread int) string {
 	switch unread {
 	case 0:
@@ -280,10 +520,14 @@ func titleText(unread int) string {
 	return fmt.Sprintf("itter — %d new DMs (type dm)", unread)
 }
 
-// setUnread is told how many DMs are unread.
-func (v *view) setUnread(n int) {
+// setUnread is told how many DMs are unread, and from whom.
+func (v *view) setUnread(n int, from map[string]int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !maps.Equal(from, v.from) {
+		v.from, v.sideDue = maps.Clone(from), true
+		v.maybeSide()
+	}
 	if n == v.unread {
 		return
 	}
@@ -294,11 +538,54 @@ func (v *view) setUnread(n int) {
 	v.maybeTitle()
 }
 
-// marker handles one marker from itter.
+// marker handles one marker from itter. What itter sends after it (its next
+// prompt, usually in the same breath) is kept until the DMs are done: they
+// go on the lines right below the command.
 func (v *view) marker(body string) {
 	if target, ok := parseMarker(body); ok {
+		v.mu.Lock()
+		v.inDMs = true
+		v.side, v.drawn = nil, nil
+		v.mu.Unlock()
 		v.requestDMs(target)
+		return
 	}
+	cmd, arg, _ := strings.Cut(body, ";")
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	switch cmd {
+	case "soul":
+		if s, ok := parseSoul(arg); ok && len(v.souls) < 1000 {
+			v.souls = append(v.souls, s)
+		}
+	case "souls":
+		sb, ok := parseSidebar(arg, v.souls)
+		v.souls = nil
+		switch {
+		case !ok:
+		case v.inDMs: // its screen is held back too
+			v.heldSide, v.heldAt = sb, len(v.held)
+		case v.ansi.lineMax > sb.right(): // the prompt's line wrapped: all moved up
+		default:
+			v.side, v.drawn, v.sideDue = sb, nil, true
+			v.maybeSide()
+		}
+	}
+}
+
+// maybeSide writes the numbers into the sidebar if they are due and the
+// output is at a place where something can be added. v.mu is held.
+func (v *view) maybeSide() {
+	if !v.sideDue || v.inDMs || v.side == nil || !v.ansi.safe() {
+		return
+	}
+	if v.ansi.col >= v.side.right() {
+		return // at the line's end the cursor is about to wrap: ESC 8 may lose that
+	}
+	v.sideDue = false
+	var text string
+	text, v.drawn = v.side.draw(v.from, v.drawn)
+	io.WriteString(v.out, text)
 }
 
 func (v *view) requestDMs(target string) {
@@ -344,8 +631,12 @@ func (v *view) pumpItter(from io.Reader) {
 	}
 }
 
+// typeDM is what Ctrl-] types: it drops the line being typed (Ctrl-U) and
+// enters dm.
+const typeDM = "\x15dm\r"
+
 // pumpKeys sends what is typed to itter until the reader is cancelled.
-// Ctrl-] asks for the DMs.
+// Ctrl-] types dm.
 func (v *view) pumpKeys(r io.Reader) {
 	buf := make([]byte, 4096)
 	for {
@@ -353,10 +644,8 @@ func (v *view) pumpKeys(r io.Reader) {
 		if n > 0 {
 			b := buf[:n]
 			if i := bytes.IndexByte(b, switchKey); i >= 0 {
-				v.toItter.Write(b[:i])
-				v.requestDMs("")
-				// What was typed after it was meant for the DMs, which are
-				// not open yet: dropped.
+				v.toItter.Write(append(bytes.Clone(b[:i]), typeDM...))
+				// What was typed after it is dropped.
 			} else {
 				v.toItter.Write(b)
 			}
@@ -389,7 +678,7 @@ func (v *view) run(done <-chan struct{}, resized <-chan os.Signal) error {
 				kr.Close()
 				return nil
 			case <-resized:
-				v.resize()
+				v.resized()
 			case target = <-v.switchCh:
 				open = true
 				break wait
@@ -404,22 +693,12 @@ func (v *view) run(done <-chan struct{}, resized <-chan os.Signal) error {
 
 		v.mu.Lock()
 		v.inDMs = true
+		v.side, v.drawn = nil, nil
 		v.mu.Unlock()
 
 		v.openDMs(target)
 
-		v.mu.Lock()
-		v.inDMs = false
-		held, dropped := v.held, v.dropped
-		v.held, v.dropped = nil, false
-		if dropped {
-			io.WriteString(v.out, "\r\n[itter sent more than could be kept while your DMs were open: type clear to redraw]\r\n")
-		}
-		v.out.Write(held)
-		v.ansi.feed(held)
-		v.titleDirty = true
-		v.maybeTitle()
-		v.mu.Unlock()
+		v.back()
 		v.resize() // the terminal may have changed size meanwhile
 		select {
 		case <-done:
@@ -605,8 +884,8 @@ func showItter(cli *ssh.Client, name string) error {
 	}
 	v.keys = func() (cancelreader.CancelReader, error) { return cancelreader.NewReader(os.Stdin) }
 	os.Stdout.WriteString("\x1b[22;0t") // keep the title, to put it back at the end
-	hub := &dmHub{name: name, onUnread: v.setUnread, cooked: func() { _ = term.Restore(fd, cooked) },
-		raw: func() { _, _ = term.MakeRaw(fd) }}
+	hub := &dmHub{name: name, out: os.Stdout, embedded: true, onUnread: v.setUnread,
+		cooked: func() { _ = term.Restore(fd, cooked) }, raw: func() { _, _ = term.MakeRaw(fd) }}
 	hub.startIfReady()
 	v.openDMs = hub.open
 

@@ -523,8 +523,8 @@ func TestConversation(t *testing.T) {
 		alice.mustSend("bob", "are you there?")
 		got := bob.pull("alice")
 		expectTexts(t, got, "hi bob", "are you there?")
-		if !strings.Contains(notices(got), "New conversation") {
-			t.Fatalf("no first-contact notice: %q", got)
+		if info, known := bob.app().v.ContactInfo("alice"); !known || info.Verified || notices(got) != "" {
+			t.Fatalf("a first hello: on record %v, verified %v, notices %q", known, info.Verified, notices(got))
 		}
 		for i := 0; i < 30; i++ {
 			bob.mustSend("alice", fmt.Sprintf("b%d", i))
@@ -643,7 +643,7 @@ func TestConversation(t *testing.T) {
 		}
 		w.mem.AddUser("nodms")
 		_, err = a.send("nodms", "hello?")
-		if err == nil || !strings.Contains(err.Error(), "doesn't have DMs yet") {
+		if err == nil || !strings.Contains(err.Error(), "doesn't do DMs yet") {
 			t.Fatalf("user without DMs: %v", err)
 		}
 		_, err = a.send("alice", "me?")
@@ -719,7 +719,7 @@ func TestConversation(t *testing.T) {
 		}
 		// Verifying asks for the number to be confirmed; no answer, no mark.
 		out, err = capture(func() error { return cmdTrust([]string{"@alice"}, "verify") })
-		if err == nil || !strings.Contains(out, "Safety number with @alice") {
+		if err == nil || !strings.Contains(out, "Your safety number with @alice") {
 			t.Fatalf("verify without confirmation: %q, %v", out, err)
 		}
 		if info, _ := bob.app().v.ContactInfo("alice"); info.Verified {
@@ -994,7 +994,7 @@ func TestIdentityChange(t *testing.T) {
 	t.Run("verified contact: the new identity is held until accepted", func(t *testing.T) {
 		alice, bob := pair(t, "erin", "frank")
 		alice.use()
-		if out, err := capture(func() error { return cmdTrust([]string{"@frank", "--yes"}, "verify") }); err != nil || !strings.Contains(out, "verified for safety number") {
+		if out, err := capture(func() error { return cmdTrust([]string{"@frank", "--yes"}, "verify") }); err != nil || !strings.Contains(out, "Verified. It's really @frank.") {
 			t.Fatalf("%q, %v", out, err)
 		}
 		reinstall(t, bob)
@@ -1014,12 +1014,12 @@ func TestIdentityChange(t *testing.T) {
 		}
 		// The report shows both safety numbers.
 		rep := strings.Join(alice.app().safetyReport("frank"), "\n")
-		if !strings.Contains(rep, "DIFFERENT identity") || !strings.Contains(rep, sn) {
+		if !strings.Contains(rep, "IDENTITY CHANGED: someone new says they're @frank") || !strings.Contains(rep, sn) {
 			t.Fatalf("safety report:\n%s", rep)
 		}
 		// Accept: the held messages appear, the contact is unverified again.
 		msg, err := alice.app().accept("frank")
-		if err != nil || !strings.Contains(msg, "2 held message(s)") || !strings.Contains(msg, sn) {
+		if err != nil || !strings.Contains(msg, "The 2 message(s) that waited") || !strings.Contains(msg, sn) {
 			t.Fatalf("accept: %q, %v", msg, err)
 		}
 		a := alice.app()
@@ -1056,8 +1056,8 @@ func TestIdentityChange(t *testing.T) {
 		ghost.mustSend("ivy", "hi, it's jack")
 		got = alice.pull("jack")
 		expectTexts(t, got, "hi, it's jack")
-		if !strings.Contains(notices(got), "New conversation") {
-			t.Fatalf("no first-contact notice: %q", got)
+		if n := notices(got); n != "" {
+			t.Fatalf("a first hello came with a notice: %q", n)
 		}
 		_, jid := ghost.app().v.Me()
 		if info, known := alice.app().v.ContactInfo("jack"); !known || !pqc.IdentityEqual(info.Identity, jid.Pub.Encode()) {
@@ -1101,7 +1101,7 @@ func TestIdentityChange(t *testing.T) {
 	t.Run("reset starts a fresh session on both sides", func(t *testing.T) {
 		alice, bob := pair(t, "gina", "hank")
 		msg, err := alice.app().reset("hank")
-		if err != nil || !strings.Contains(msg, "fresh one is set up") {
+		if err != nil || msg != "Fresh start with @hank." {
 			t.Fatalf("%q, %v", msg, err)
 		}
 		got := bob.pull("gina")

@@ -14,10 +14,10 @@ import (
 	"github.com/rrmn/itter-client/internal/vault"
 )
 
-// The first time someone runs `itter`, there is nothing to learn first: it
-// asks who they are on itter and sets the device up, with the SSH key they
-// log in to itter with. If the account already uses DMs on another device,
-// it offers to add this one to it.
+// The first dm on a device makes its keys, with the SSH key the user logs in
+// to itter with. There is nothing to learn first and nothing to answer. If
+// the account already uses DMs on another device, it offers to add this one
+// to it.
 
 // interactive reports whether a person is sitting at this terminal. Tests
 // replace it.
@@ -135,36 +135,28 @@ func guessUsername() string {
 	return ""
 }
 
-// firstRun sets this device up, asking what it needs to know.
+// firstRun is the first dm without itter around it (`itter dm @user`): it
+// asks who the user is on itter, if this device does not know, and makes the
+// keys.
 func firstRun(in io.Reader, out io.Writer) error {
 	p := newPrompter(in, out)
-	dir := configDir()
 
 	// A setup that was interrupted: finish it, nothing to ask.
-	if vault.Exists(dir) {
+	if vault.Exists(configDir()) {
 		return setUpDMs(p, out, "")
 	}
-
-	fmt.Fprintln(out, "itter DMs: end-to-end encrypted, so only you and the people you write to can read them.")
-	fmt.Fprintln(out, "This computer isn't set up for DMs yet. Takes a minute, and the SSH key you log in to itter with.")
-	fmt.Fprintln(out)
-	name, err := p.line("Your itter username", guessUsername())
-	if err != nil {
-		return err
+	name, known := currentAccount()
+	if !known {
+		n, err := p.line("Your itter username", guessUsername())
+		if err != nil {
+			return err
+		}
+		name = stripAt(n)
 	}
-	name = stripAt(name)
 	if !api.ValidUsername(name) {
 		return userErrf("Invalid username. Must be 3-20 characters (letters, numbers, underscores).")
 	}
-
-	if err := setUpDMs(p, out, name); err != nil {
-		return err
-	}
-	fmt.Fprintln(out, "Tip: compare safety numbers with the people you write to (/sn in a chat).")
-	fmt.Fprintln(out, "That's how you know it's really them.")
-	fmt.Fprintln(out)
-	_, _ = p.line("Press Enter to open the chat", "")
-	return nil
+	return setUpDMs(p, out, name)
 }
 
 // setUpDMs sets this device up for name's DMs: as the account's first
@@ -187,10 +179,10 @@ func setUpDMs(p *prompter, out io.Writer, name string) error {
 			}
 			return linkDevice(dir, rc, me)
 		}
-		_, err = setupDevice(me)
+		_, err = setupDevice(me, true)
 		return err
 	}
-	_, err := setupDevice(name)
+	_, err := setupDevice(name, true)
 	var taken *alreadySetUp
 	if errors.As(err, &taken) {
 		fmt.Fprintf(out, "\n@%s already has DMs on another device.\n", name)

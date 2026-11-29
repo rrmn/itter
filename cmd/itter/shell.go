@@ -1,401 +1,561 @@
 package main
 
+// A chat is a prompt in the same terminal, the way itter itself is one:
+//
+//	(alice)itter> dm @bob
+//	@bob  saw your eet from the train
+//	(alice)@bob> ha, yes
+//	@bob  purist. respect.
+//	(alice)@bob> exit
+//	(alice)itter>
+//
+// What they write is printed, what you type goes to them, exit leaves. There
+// is no screen of its own, no status line and nothing to learn first. Keys,
+// safety numbers and devices keep quiet unless something is wrong or the user
+// asks (a line that starts with a slash: /help).
+
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"unicode/utf8"
+
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/pqc"
 	"github.com/rrmn/itter-client/internal/relay"
 	"github.com/rrmn/itter-client/internal/vault"
 )
 
-const shellHelp = `In a chat, whatever you type is sent. Commands start with a slash:
-  /chat @user        open the chat with a user  (/chat all: every conversation)
-  /dm @user <msg>    send without switching chats
-  /contacts          who you talk to, and whether they are verified
-  /sn [@user]        safety number to compare (your fingerprint outside a chat)
-  /verify [@user]    you compared safety numbers and they matched
-  /unverify [@user]  remove that mark
-  /accept [@user]    a contact shows a new identity: accept it, read what was held
-  /reset [@user]     drop a stuck session and start a fresh one
-  /ignore [@user]    stop getting DMs from someone (itter's ignore list); /unignore undoes it
-  /devices           the devices of your account
-  /approve <code>    let a new device in (the code "itter link" shows there)
-  /unlink <id>       remove a linked device
-  /clear             clear this view (messages stay stored)
-  /exit              leave (also Esc, Ctrl+C or Ctrl+])
-Outside a chat, "@user hello" sends and "@user" opens the chat.
-Tab completes commands and names. PgUp/PgDn and the arrow keys scroll.
-To send a line that starts with "/", type "//".`
+// chatHelp is /help in a chat, laid out the way itter's help is.
+func chatHelp(peer string, embedded bool) []string {
+	exit := "Later!"
+	if embedded {
+		exit = "Back to itter."
+	}
+	cmd := func(name, what string) string {
+		return "  " + Bold + name + Reset + strings.Repeat(" ", 11-len(name)) + "- " + what
+	}
+	return []string{
+		fmt.Sprintf("In a chat, what you type goes to @%s. Except:", peer),
+		cmd("/sn", fmt.Sprintf("Your safety number with @%s, to compare.", peer)),
+		cmd("/verify", "It matched? Then it's really them."),
+		cmd("/unverify", "Take that back."),
+		cmd("/accept", fmt.Sprintf("@%s has a new identity, and that's fine.", peer)),
+		cmd("/reset", "Chat stuck? Start fresh."),
+		cmd("/ignore", fmt.Sprintf("No more DMs from @%s. Phew. (/unignore forgives.)", peer)),
+		cmd("/help", "Show this excellent help message again."),
+		cmd("exit", exit),
+		FgBrightBlk + "Two slashes send one: //like this" + Reset,
+	}
+}
 
-const shellWelcome = `No conversations yet. Write to someone:  @user hello
-(/help lists everything else)`
+const (
+	historyShown = 10              // messages of earlier that a chat opens with
+	leaveWait    = 5 * time.Second // how long leaving waits for sends on their way
+)
 
-// Messages delivered to the UI from background work.
+// Messages delivered to the chat from background work.
 type (
 	pollMsg     struct{ err error }
 	sendDoneMsg struct {
-		id   int
-		req  sendReq
-		out  sendOutcome
-		err  error
-		when time.Time
+		req sendReq
+		out sendOutcome
+		err error
 	}
 	noteMsg struct {
 		lines []string
 		err   error
 	}
-	tickMsg struct{}
+	tickMsg  struct{}
+	leaveMsg struct{}
 )
 
 type sendReq struct {
-	id     int
 	target string
 	text   string
-	ts     int64
 }
 
-type appModel struct {
-	a      *app
-	me     string
-	ti     textinput.Model
-	filter string // "" shows every conversation
-	width  int
-	height int
-	scroll int
+// chatPrompt is what a chat with peer asks with.
+func chatPrompt(me, peer string) string { return fmt.Sprintf("(%s)@%s> ", me, peer) }
 
-	status    string // result of the last action
-	statusBad bool
-	connErr   string // why the relay cannot be used ("" when connected)
-	connRetry bool   // connErr is temporary; the poll loop keeps trying
-
-	notes   []vault.ChatMsg  // local lines (help, safety numbers): shown, never stored
-	hidden  map[string]int64 // /clear: per view, hide everything older
-	seen    map[string]int   // messages already shown, per contact
-	sending []sendReq        // on their way
-	nextID  int
-	sendCh  chan sendReq // strictly ordered sends
-
-	embedded bool // shown inside the itter view: leaving goes back to itter
+// chatLines renders one line of a conversation: "@bob  text" for what came
+// in (#channels and @users in itter's colours), the prompt and the text for
+// what went out (as it looked when it was typed), a notice dimmed.
+func chatLines(me, peer string, msg vault.ChatMsg, width int) []string {
+	if width < 20 {
+		width = 80
+	}
+	text := clean(msg.Text)
+	switch {
+	case msg.IsSystem && strings.HasPrefix(text, identityAlarm):
+		return alert(text, width-1)
+	case msg.IsSystem && isNumber(text):
+		return wrap(text, width-1)
+	case msg.IsSystem:
+		return dim(wrap(text, width-1))
+	}
+	lead, color := "@"+clean(peer)+"  ", FgCyan
+	status := ""
+	if msg.IsOut {
+		lead, color = chatPrompt(me, clean(peer)), ""
+		switch msg.Status {
+		case vault.StatusQueued:
+			status = FgBrightBlk + " [not out yet]" + Reset
+		case vault.StatusFailed:
+			status = FgRed + " [not delivered]" + Reset
+		}
+	}
+	leadW := runewidth.StringWidth(lead)
+	if leadW > width/2 {
+		leadW = 2 // a narrow terminal: the text gets the room
+	}
+	wrapped := wrap(text, width-leadW-1)
+	out := make([]string, len(wrapped))
+	for i, line := range wrapped {
+		if !msg.IsOut {
+			line = itterColors(line, me)
+		}
+		if i == 0 && color != "" {
+			out[i] = color + strings.TrimRight(lead, " ") + Reset + "  " + line
+		} else if i == 0 {
+			out[i] = lead + line
+		} else {
+			out[i] = strings.Repeat(" ", leadW) + line
+		}
+	}
+	out[len(out)-1] += status
+	return out
 }
 
-func newModel(a *app) appModel {
+func dim(lines []string) []string { return paint(FgBrightBlk, lines) }
+
+func paint(color string, lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = color + l + Reset
+	}
+	return out
+}
+
+// alert renders trouble the way itter does: what it is in red (up to the
+// first colon), the rest as it is.
+func alert(text string, width int) []string {
+	text = clean(text)
+	head := len(text)
+	if i := strings.Index(text, ": "); i >= 0 && i < 60 {
+		head = i + 1
+	}
+	lines := wrap(text, width)
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		switch {
+		case head <= 0:
+			out[i] = l
+		case head >= len(l):
+			out[i] = FgRed + l + Reset
+			head -= len(l) + 1 // and the space the line broke at
+		default:
+			for head < len(l) && !utf8.RuneStart(l[head]) {
+				head++
+			}
+			out[i] = FgRed + l[:head] + Reset + l[head:]
+			head = 0
+		}
+	}
+	return out
+}
+
+// isNumber is whether s is a safety number: groups of digits.
+func isNumber(s string) bool {
+	digits := 0
+	for _, r := range strings.TrimSpace(s) {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r != ' ':
+			return false
+		}
+	}
+	return digits >= 10
+}
+
+// stallLine is what a chat says when a post-quantum ratchet with peer is
+// stalled: the protection it adds stops growing until a fresh session.
+func stallLine(peer, why string) string {
+	return fmt.Sprintf("Stuck: the post-quantum ratchet with @%s (%s). /reset @%s starts fresh.", peer, why, peer)
+}
+
+// newDMs is what `dm` without a name shows: what came in since the user last
+// looked, oldest first, and how far each conversation has been read then.
+func newDMs(a *app, width int) (lines []string, seen map[string]int) {
+	type entry struct {
+		peer string
+		msg  vault.ChatMsg
+	}
+	me, _ := a.v.Me()
+	read := a.v.ReadCounts()
+	seen = map[string]int{}
+	var news []entry
+	for peer, msgs := range a.v.GetAllMessages() {
+		if len(msgs) > read[peer] {
+			seen[peer] = len(msgs)
+		}
+		for _, m := range msgs[min(read[peer], len(msgs)):] {
+			if !m.IsOut { // what I sent myself is not news
+				news = append(news, entry{peer, m})
+			}
+		}
+	}
+	sort.SliceStable(news, func(i, j int) bool {
+		if news[i].msg.TS != news[j].msg.TS {
+			return news[i].msg.TS < news[j].msg.TS
+		}
+		return news[i].peer < news[j].peer
+	})
+	for _, e := range news {
+		lines = append(lines, chatLines(me, e.peer, e.msg, width)...)
+	}
+	return lines, seen
+}
+
+// chatModel is one open chat.
+type chatModel struct {
+	a    *app
+	me   string
+	peer string
+	ti   textinput.Model
+
+	width    int
+	shown    int      // lines of the conversation that are on screen
+	echo     []string // typed here, and the stored copy is still to come
+	sending  int      // on their way
+	sendCh   chan<- sendReq
+	trouble  string // the connection problem that was last mentioned
+	stalled  string // the stalled ratchet that was last mentioned
+	embedded bool   // inside the itter view: leaving goes back to itter
+	unread   int    // new DMs from others, for the title
+	contact  func(string) (vault.ContactInfo, bool)
+
+	leaving bool
+	out     []string           // to print with the next update
+	sink    func(lines string) // tests: gets what would be printed
+}
+
+func newChat(a *app, peer string, sendCh chan<- sendReq, width int) *chatModel {
 	me, _ := a.v.Me()
 	ti := textinput.New()
 	ti.Focus()
 	ti.CharLimit = api.MaxTextLen
-	// What arrived while the shell was closed (fetched by `itter dm`, say)
-	// starts out unread.
-	ti.ShowSuggestions = true // Tab completes commands and names
-	m := appModel{a: a, me: me, ti: ti, hidden: map[string]int64{}, seen: a.v.ReadCounts(),
-		sendCh: make(chan sendReq, 256)}
-	m.setFilter("")
-	if len(a.v.GetAllMessages()) == 0 {
-		m.note(strings.Split(shellWelcome, "\n")...)
-	}
+	ti.Prompt = chatPrompt(me, peer)
+	m := &chatModel{a: a, me: me, peer: peer, ti: ti, sendCh: sendCh, unread: -1, contact: a.v.ContactInfo}
+	m.resize(width)
 	return m
 }
 
-func (m *appModel) setFilter(name string) {
-	m.filter = name
-	if name == "" {
-		m.ti.Prompt = fmt.Sprintf("(%s) itter> ", m.me)
-	} else {
-		m.ti.Prompt = fmt.Sprintf("(%s) -> @%s> ", m.me, name)
-	}
-	m.complete()
+func (m *chatModel) resize(width int) {
+	m.width = width
+	m.ti.Width = max(10, width-runewidth.StringWidth(m.ti.Prompt)-1)
 }
 
-// complete refreshes what Tab can complete: commands, and the names of the
-// people the user talks to.
-func (m *appModel) complete() {
-	out := []string{"/chat ", "/chat all", "/dm ", "/contacts", "/sn", "/verify", "/unverify", "/accept", "/reset",
-		"/ignore", "/unignore ", "/devices", "/approve ", "/unlink ", "/clear", "/help", "/exit"}
-	for _, name := range m.a.v.IgnoreList() {
-		out = append(out, "/unignore @"+name)
+// say queues lines for the screen.
+func (m *chatModel) say(lines ...string) { m.out = append(m.out, lines...) }
+
+// fit breaks a line of this program's own at the terminal's width: a
+// sentence at its spaces, an indented line (a safety number) as it is.
+func (m *chatModel) fit(line string) []string {
+	width := max(20, m.width) - 1
+	if strings.HasPrefix(line, " ") {
+		return wrapPre(clean(line), width)
 	}
-	for _, c := range m.a.v.ContactList() {
-		at := "@" + c.Name
-		out = append(out, "/chat "+at, "/dm "+at+" ", "/sn "+at, "/verify "+at, "/unverify "+at, "/reset "+at, "/ignore "+at)
-		if len(c.Pending) > 0 {
-			out = append(out, "/accept "+at)
-		}
-		if m.filter == "" {
-			out = append(out, at+" ")
-		}
-	}
-	m.ti.SetSuggestions(out)
+	return wrap(clean(line), width)
 }
 
-// markSeen records what is on screen as read. When that is news, it returns
-// a command that saves the markers (off the UI goroutine: it writes to disk).
-func (m *appModel) markSeen() tea.Cmd {
-	if m.width == 0 {
-		return nil // nothing has been drawn yet
-	}
-	m.complete()
-	changed := map[string]int{}
-	for name, msgs := range m.a.v.GetAllMessages() {
-		if (m.filter == "" || m.filter == name) && len(msgs) > m.seen[name] {
-			m.seen[name] = len(msgs)
-			changed[name] = len(msgs)
+// answer queues what a command answered, the way itter answers: the answer
+// as it is, then asides dimmed; a safety number as it is, trouble in red.
+func (m *chatModel) answer(lines ...string) {
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, identityAlarm) || strings.HasPrefix(l, "Stuck:"):
+			m.alarm(l)
+		case i == 0 || isNumber(l):
+			m.say(m.fit(l)...)
+		default:
+			m.note(l)
 		}
 	}
-	if len(changed) == 0 {
-		return nil
-	}
-	a := m.a
-	return func() tea.Msg {
-		_ = a.v.Update(func() error { a.v.MarkRead(changed); return nil })
-		return nil
-	}
 }
 
-// shown returns the model after marking what is on screen as read.
-func (m appModel) shown() (tea.Model, tea.Cmd) {
-	save := m.markSeen() // changes m: must happen before m is returned
-	return m, save
-}
-
-func (m *appModel) note(lines ...string) {
-	ts := time.Now().Unix()
+// note queues an aside.
+func (m *chatModel) note(lines ...string) {
 	for _, l := range lines {
-		m.notes = append(m.notes, vault.ChatMsg{IsSystem: true, TS: ts, Text: l})
+		m.say(dim(m.fit(l))...)
 	}
-	m.scroll = 0
 }
 
-func (m *appModel) setStatus(bad bool, format string, args ...any) {
-	m.status, m.statusBad = fmt.Sprintf(format, args...), bad
+// oops says what didn't work, plainly, as itter does.
+func (m *chatModel) oops(format string, args ...any) {
+	m.say(m.fit(fmt.Sprintf(format, args...))...)
+}
+
+// alarm says what went wrong when it matters: what it is, in red.
+func (m *chatModel) alarm(text string) { m.say(alert(text, max(20, m.width)-1)...) }
+
+// history prints how the conversation stands when the chat opens: the last
+// few lines, and everything that is new.
+func (m *chatModel) history() []string {
+	msgs := m.a.v.GetMessages(m.peer)
+	from := min(max(0, len(msgs)-historyShown), m.a.v.ReadCounts()[m.peer])
+	var out []string
+	for _, msg := range msgs[from:] {
+		out = append(out, chatLines(m.me, m.peer, msg, m.width)...)
+	}
+	m.shown = len(msgs)
+	if len(msgs) == 0 {
+		out = append(out, dim([]string{fmt.Sprintf("Psst... just you and @%s in here.", m.peer)})...)
+	}
+	m.checkStall()
+	out = append(out, m.out...)
+	m.out = nil
+	return out
+}
+
+// checkStall says once that a post-quantum ratchet with the peer is stalled.
+func (m *chatModel) checkStall() {
+	info, _ := m.contact(m.peer)
+	if info.Stalled == m.stalled {
+		return
+	}
+	m.stalled = info.Stalled
+	if info.Stalled != "" {
+		m.alarm(stallLine(m.peer, info.Stalled))
+	}
+}
+
+// catchUp queues what was added to the conversation since the last look.
+func (m *chatModel) catchUp() {
+	msgs := m.a.v.GetMessages(m.peer)
+	for _, msg := range msgs[min(m.shown, len(msgs)):] {
+		if msg.IsOut && !msg.IsSystem && m.typedHere(msg.Text) {
+			continue // it is on screen already, where it was typed
+		}
+		m.say(chatLines(m.me, m.peer, msg, m.width)...)
+	}
+	m.shown = max(m.shown, len(msgs))
+	m.checkStall()
+}
+
+func (m *chatModel) typedHere(text string) bool {
+	for i, e := range m.echo {
+		if e == text {
+			m.echo = append(m.echo[:i:i], m.echo[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// connection mentions a problem with the relay once, and its end once.
+func (m *chatModel) connection(err error) {
+	switch {
+	case err == nil && m.trouble != "":
+		m.trouble = ""
+		m.note("Back online.")
+	case err == nil:
+	case retryable(err):
+		m.waiting(explain(err))
+	default:
+		if text := explain(err); text != m.trouble {
+			m.trouble = text
+			m.alarm(text)
+		}
+	}
+}
+
+// waiting says, once per outage, that messages wait for the relay.
+func (m *chatModel) waiting(why string) {
+	if m.trouble == "" {
+		m.trouble = "waiting"
+		m.note(strings.TrimSpace(ended(why) + " What you write waits and goes out by itself."))
+	}
 }
 
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
-func (m appModel) Init() tea.Cmd { return tea.Batch(textinput.Blink, tick()) }
+func (m *chatModel) Init() tea.Cmd { return tea.Batch(textinput.Blink, tick()) }
 
-func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
+func (m *chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		return m.shown()
+		m.resize(msg.Width)
+		return m, nil
 	case tickMsg:
-		_ = m.a.v.Refresh() // another itter process may have written...
-		for name, n := range m.a.v.ReadCounts() {
-			m.seen[name] = max(m.seen[name], n) // ...or shown messages (itter read)
-		}
-		save := m.markSeen()
-		return m, tea.Batch(tick(), save)
+		_ = m.a.v.Refresh() // another itter process may have written
+		m.catchUp()
+		return m.done(tick())
 	case pollMsg:
-		m.connErr, m.connRetry = "", false
-		if msg.err != nil {
-			m.connErr, m.connRetry = explain(msg.err), retryable(msg.err)
-		}
-		return m.shown()
+		m.connection(msg.err)
+		m.catchUp()
+		return m.done()
 	case noteMsg:
 		if msg.err != nil {
-			m.setStatus(true, "%s", explain(msg.err))
+			m.oops("%s", explain(msg.err))
 		}
-		m.note(msg.lines...)
-		return m.shown()
+		m.answer(msg.lines...)
+		m.catchUp()
+		return m.done()
 	case sendDoneMsg:
 		m.sendDone(msg)
-		return m.shown()
+		m.catchUp()
+		if m.leaving && m.sending == 0 {
+			return m.done(tea.Quit)
+		}
+		return m.done()
+	case leaveMsg:
+		return m.done(tea.Quit)
 	case tea.KeyMsg:
+		if m.leaving {
+			return m, nil
+		}
+		typing := m.ti.Value() != ""
 		switch msg.Type {
-		case tea.KeyCtrlC, tea.KeyEsc, tea.KeyCtrlCloseBracket:
-			return m, tea.Quit
-		case tea.KeyPgUp:
-			m.scroll += max(1, m.height-4)
-		case tea.KeyPgDown:
-			m.scroll = max(0, m.scroll-max(1, m.height-4))
-		// The mouse is deliberately not captured, so text (a safety number,
-		// say) can be selected and copied as in any terminal. Most terminals
-		// turn the wheel into arrow keys on a full-screen program.
-		case tea.KeyUp:
-			m.scroll++
-			return m, nil
-		case tea.KeyDown:
-			m.scroll = max(0, m.scroll-1)
-			return m, nil
+		case tea.KeyCtrlC:
+			if typing { // as in a shell: the line is dropped, not the chat
+				m.ti.SetValue("")
+				return m, nil
+			}
+			return m.bye()
+		case tea.KeyCtrlD, tea.KeyEsc:
+			if !typing {
+				return m.bye()
+			}
+			if msg.Type == tea.KeyEsc {
+				return m, nil
+			}
+		case tea.KeyCtrlCloseBracket:
+			return m.bye()
 		case tea.KeyEnter:
 			text := strings.TrimSpace(m.ti.Value())
 			if text == "" {
 				return m, nil
 			}
 			m.ti.SetValue("")
-			m.complete() // forget the completion of the line that was just entered
-			m.scroll = 0
-			m.status = ""
+			m.say(m.ti.Prompt + clean(text)) // stays where it was typed
 			return m.enter(text)
 		}
 	}
+	var cmd tea.Cmd
 	m.ti, cmd = m.ti.Update(msg)
 	return m, cmd
 }
 
-// enter handles a submitted line.
-func (m appModel) enter(text string) (tea.Model, tea.Cmd) {
-	inChat := m.filter != ""
+// done hands what was queued for the screen to bubbletea, which prints it
+// above the prompt, and runs cmds after that.
+func (m *chatModel) done(cmds ...tea.Cmd) (tea.Model, tea.Cmd) {
+	if n := m.a.unreadCount(); m.embedded && n != m.unread {
+		m.unread = n
+		cmds = append(cmds, tea.SetWindowTitle(titleText(n)))
+	}
+	if m.shown > m.a.v.ReadCounts()[m.peer] {
+		a, read := m.a, map[string]int{m.peer: m.shown}
+		cmds = append(cmds, func() tea.Msg { // off the UI: it writes to disk
+			_ = a.v.Update(func() error { a.v.MarkRead(read); return nil })
+			return nil
+		})
+	}
+	if len(m.out) == 0 {
+		return m, tea.Batch(cmds...)
+	}
+	lines := strings.Join(m.out, "\n")
+	m.out = nil
+	if m.sink != nil {
+		m.sink(lines)
+		return m, tea.Batch(cmds...)
+	}
+	return m, tea.Sequence(tea.Println(lines), tea.Batch(cmds...))
+}
+
+// bye is leaving by key: it reads as if exit had been typed.
+func (m *chatModel) bye() (tea.Model, tea.Cmd) {
+	m.ti.SetValue("")
+	m.say(m.ti.Prompt + "exit")
+	return m.leave()
+}
+
+// leave ends the chat, once what was typed is on its way out.
+func (m *chatModel) leave() (tea.Model, tea.Cmd) {
+	m.leaving = true
+	m.ti.Blur()
+	if m.sending == 0 {
+		return m.done(tea.Quit)
+	}
+	return m.done(tea.Tick(leaveWait, func(time.Time) tea.Msg { return leaveMsg{} }))
+}
+
+// enter handles a line the user typed.
+func (m *chatModel) enter(text string) (tea.Model, tea.Cmd) {
 	switch {
-	case inChat && strings.HasPrefix(text, "//"):
-		m.queueSend(m.filter, text[1:])
-		return m, nil
-	case inChat && !strings.HasPrefix(text, "/"):
-		m.queueSend(m.filter, text)
-		return m, nil
-	case !inChat && strings.HasPrefix(text, "@"):
-		// "@user hello" writes to someone, "@user" opens the chat.
-		name, body, _ := strings.Cut(text, " ")
-		if body = strings.TrimSpace(body); body == "" {
-			text = "/chat " + name
-			break
-		}
-		m.queueSend(m.a.resolve(name), body)
-		return m, nil
+	case strings.EqualFold(text, "exit"):
+		return m.leave()
+	case strings.HasPrefix(text, "//"):
+		m.send(text[1:])
+		return m.done()
+	case !strings.HasPrefix(text, "/"):
+		m.send(text)
+		return m.done()
 	}
-	fields := strings.Fields(strings.TrimPrefix(text, "/"))
+	fields := strings.Fields(text[1:])
 	if len(fields) == 0 {
-		return m, nil
+		return m.done()
 	}
-	arg := func(i int) string {
-		if len(fields) > i {
-			return stripAt(fields[i])
-		}
-		return ""
-	}
-	// who a trust command is about: the named user, or the open chat
-	who := arg(1)
-	if who == "" {
-		who = m.filter
-	}
-	needWho := func() bool {
-		if who == "" {
-			m.setStatus(true, "Which user? For example: /%s @someone", fields[0])
-			return false
-		}
-		return true
+	// who a command is about: the chat's other end, unless it names someone
+	who := m.peer
+	if len(fields) > 1 {
+		who = stripAt(fields[1])
 	}
 	a := m.a
-	switch strings.ToLower(fields[0]) {
-	case "exit", "quit", "x", "q":
-		return m, tea.Quit
-	case "help", "h", "?":
-		m.note(strings.Split(shellHelp, "\n")...)
-	case "clear", "c":
-		m.hidden[m.filter] = time.Now().Unix()
-		m.notes = nil
-	case "chat":
-		switch name := a.resolve(arg(1)); {
-		case arg(1) == "":
-			m.setStatus(true, "Usage: /chat @user   or   /chat all")
-		case strings.EqualFold(name, "all"):
-			m.setFilter("")
-		case !api.ValidUsername(name):
-			m.setStatus(true, "%q is not a valid itter username", name)
-		case strings.EqualFold(name, m.me):
-			m.setStatus(true, "That is you.")
-		default:
-			m.setFilter(name)
-		}
-		return m.shown()
-	case "dm":
-		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, "/"), fields[0]))
-		_, body, ok := strings.Cut(rest, " ")
-		if arg(1) == "" || !ok || strings.TrimSpace(body) == "" {
-			m.setStatus(true, "Usage: /dm @user <message>")
-			break
-		}
-		m.queueSend(a.resolve(arg(1)), strings.TrimSpace(body))
-	case "contacts":
-		list := a.v.ContactList()
-		if len(list) == 0 {
-			m.note("No conversations yet. Start one: /chat @user")
-		}
-		for _, c := range list {
-			m.note(contactLine(c))
-		}
-	case "sn", "safety-number":
-		if who == "" {
-			m.note(fmt.Sprintf("Your fingerprint (the same on all your devices): %s", pqc.Fingerprint(a.v.AccountIdentity())))
-			break
-		}
-		return m, func() tea.Msg { return noteMsg{lines: a.safetyReport(who)} }
-	case "verify", "pin":
-		if needWho() {
-			return m, func() tea.Msg { s, err := a.setVerified(who, true); return noteMsg{lines: lines(s), err: err} }
-		}
-	case "unverify", "unpin":
-		if needWho() {
-			return m, func() tea.Msg { s, err := a.setVerified(who, false); return noteMsg{lines: lines(s), err: err} }
-		}
-	case "accept":
-		if needWho() {
-			return m, func() tea.Msg { s, err := a.accept(who); return noteMsg{lines: lines(s), err: err} }
-		}
-	case "reset":
-		if needWho() {
-			return m, func() tea.Msg { s, err := a.reset(who); return noteMsg{lines: lines(s), err: err} }
-		}
-	case "ignore", "unignore":
-		on := strings.ToLower(fields[0]) == "ignore"
-		if arg(1) == "" && on {
-			return m, func() tea.Msg {
-				names, err := a.rc.Ignored(a.auth())
-				out := []string{"You ignore nobody."}
-				if len(names) > 0 {
-					out = []string{"You ignore: @" + strings.Join(names, ", @")}
-				}
-				return noteMsg{lines: out, err: err}
+	ask := func(f func() (string, error)) tea.Cmd {
+		return func() tea.Msg { s, err := f(); return noteMsg{lines: lines(s), err: err} }
+	}
+	// What leaves its own word in the conversation (accept, reset) is not
+	// said twice.
+	once := func(f func() (string, error)) tea.Cmd {
+		return func() tea.Msg {
+			before := len(a.v.GetMessages(a.resolve(who)))
+			s, err := f()
+			if len(a.v.GetMessages(a.resolve(who))) > before {
+				s = ""
 			}
-		}
-		if needWho() {
-			return m, func() tea.Msg { s, err := a.setIgnore(who, on); return noteMsg{lines: lines(s), err: err} }
-		}
-	case "devices":
-		return m, func() tea.Msg { ls, err := a.deviceLines(); return noteMsg{lines: ls, err: err} }
-	case "approve":
-		words := fields[1:]
-		sure := len(words) > 1 && words[len(words)-1] == approveWord
-		if sure {
-			words = words[:len(words)-1]
-		}
-		secret, err := api.ParseRecovery(strings.Join(words, ""))
-		if err != nil {
-			m.setStatus(true, "Usage: /approve <code>   (the code `itter link` shows on the new device)")
-			break
-		}
-		if !sure {
-			for _, l := range approveWarning(m.me) {
-				m.note(l)
-			}
-			m.note(fmt.Sprintf("To go on: /approve %s %s", api.FormatRecovery(secret), approveWord))
-			break
-		}
-		m.setStatus(false, "Checking the request and signing your device list…")
-		return m, func() tea.Msg { s, err := a.approve(secret); return noteMsg{lines: lines(s), err: err} }
-	case "unlink":
-		if arg(1) == "" {
-			m.setStatus(true, "Usage: /unlink <device id>   (/devices shows the ids)")
-			break
-		}
-		id := arg(1)
-		return m, func() tea.Msg { s, err := a.unlink(id); return noteMsg{lines: lines(s), err: err} }
-	default:
-		if inChat {
-			m.setStatus(true, "Sorry, unknown command: /%s. Are you making stuff up? /help shows what's possible. (To send a line starting with a slash, type two.)", fields[0])
-		} else {
-			m.setStatus(true, "You're not in a chat. Write to someone: @user hello   (/help for more)")
+			return noteMsg{lines: lines(s), err: err}
 		}
 	}
-	return m, nil
+	switch strings.ToLower(fields[0]) {
+	case "exit", "quit":
+		return m.leave()
+	case "help", "h", "?":
+		m.say(chatHelp(m.peer, m.embedded)...)
+	case "sn", "safety-number":
+		return m.done(func() tea.Msg { return noteMsg{lines: a.safetyReport(who)} })
+	case "verify", "pin":
+		return m.done(ask(func() (string, error) { return a.setVerified(who, true) }))
+	case "unverify", "unpin":
+		return m.done(ask(func() (string, error) { return a.setVerified(who, false) }))
+	case "accept":
+		return m.done(once(func() (string, error) { return a.accept(who) }))
+	case "reset":
+		return m.done(once(func() (string, error) { return a.reset(who) }))
+	case "ignore":
+		return m.done(once(func() (string, error) { return a.setIgnore(who, true) }))
+	case "unignore":
+		return m.done(once(func() (string, error) { return a.setIgnore(who, false) }))
+	default:
+		m.oops("Sorry, unknown command: /%s. Are you making stuff up? Try /help.", fields[0])
+	}
+	return m.done()
 }
 
 func lines(s string) []string {
@@ -405,221 +565,49 @@ func lines(s string) []string {
 	return []string{s}
 }
 
-func (m *appModel) queueSend(target, text string) {
-	m.nextID++
-	req := sendReq{id: m.nextID, target: target, text: text, ts: time.Now().Unix()}
+func (m *chatModel) send(text string) {
+	text = strings.TrimSpace(clean(text))
+	if text == "" {
+		return
+	}
 	select {
-	case m.sendCh <- req:
-		m.sending = append(m.sending, req)
+	case m.sendCh <- sendReq{target: m.peer, text: text}:
+		m.sending++
+		m.echo = append(m.echo, text)
 	default:
-		m.setStatus(true, "Whoa, slow down: too many messages on their way. Wait a moment.")
-		m.ti.SetValue(text)
+		m.alarm("Whoa, slow down: too many messages on their way. That one wasn't sent.")
 	}
 }
 
-func (m *appModel) sendDone(d sendDoneMsg) {
-	kept := m.sending[:0:0]
-	for _, s := range m.sending {
-		if s.id != d.id {
-			kept = append(kept, s)
-		}
-	}
-	m.sending = kept
+func (m *chatModel) sendDone(d sendDoneMsg) {
+	m.sending = max(0, m.sending-1)
 	switch {
 	case d.err != nil:
-		// Nothing was queued: say why and give the text back.
-		m.setStatus(true, "Not sent: %s", explain(d.err))
-		if strings.TrimSpace(m.ti.Value()) == "" {
-			m.ti.SetValue(d.req.text)
-			m.ti.CursorEnd()
-		}
+		m.typedHere(d.req.text) // nothing was stored: there is no copy to wait for
+		m.alarm("Not sent: " + explain(d.err))
 	case d.out.Status == vault.StatusQueued:
-		m.setStatus(false, "Queued, will be sent automatically: %s", d.out.Note)
-	case d.out.Status == vault.StatusFailed:
-		m.setStatus(true, "Not delivered. See the notice in the chat.")
+		m.waiting(d.out.Note)
+		// StatusFailed: the notice that came with it is in the conversation.
 	}
 	// The relay may spell the name differently than it was typed.
-	if d.err == nil && m.filter != d.out.Target && strings.EqualFold(m.filter, d.out.Target) {
-		m.setFilter(d.out.Target)
+	if d.err == nil && m.peer != d.out.Target && strings.EqualFold(m.peer, d.out.Target) {
+		m.peer = d.out.Target
+		m.ti.Prompt = chatPrompt(m.me, m.peer)
+		m.resize(m.width)
 	}
 }
 
-type viewLine struct {
-	peer string
-	msg  vault.ChatMsg
-	tag  string
-	note bool // a local line (help, safety number): full width, as typed
-}
-
-func (m appModel) buildLines() []string {
-	var flat []viewLine
-	for peer, msgs := range m.a.v.GetAllMessages() {
-		if m.filter != "" && peer != m.filter {
-			continue
-		}
-		for _, msg := range msgs {
-			flat = append(flat, viewLine{peer: peer, msg: msg})
-		}
-	}
-	for _, s := range m.sending {
-		if m.filter == "" || strings.EqualFold(s.target, m.filter) {
-			flat = append(flat, viewLine{peer: s.target, tag: FgBrightBlk + " [sending…]" + Reset,
-				msg: vault.ChatMsg{IsOut: true, Status: vault.StatusSent, TS: s.ts, Text: s.text}})
-		}
-	}
-	for _, n := range m.notes {
-		flat = append(flat, viewLine{msg: n, note: true})
-	}
-	cutoff := m.hidden[m.filter]
-	sort.SliceStable(flat, func(i, j int) bool { return flat[i].msg.TS < flat[j].msg.TS })
-
-	label := func(l viewLine) string {
-		switch {
-		case l.msg.IsSystem:
-			return "system"
-		case !l.msg.IsOut:
-			return "@" + l.peer
-		case m.filter == "": // in the combined view, say who it went to
-			return "→ @" + l.peer
-		}
-		return "@" + m.me
-	}
-	var labels []string
-	for _, l := range flat {
-		if l.msg.TS >= cutoff && !l.note {
-			labels = append(labels, label(l))
-		}
-	}
-	userW := labelWidth(labels...)
-
-	var out []string
-	for _, l := range flat {
-		if l.msg.TS < cutoff {
-			continue
-		}
-		if l.note {
-			for _, line := range wrapPre(clean(l.msg.Text), m.width-2) {
-				out = append(out, FgBrightBlk+"  "+line+Reset)
-			}
-			continue
-		}
-		ls := formatEetLines(label(l), l.msg.IsOut, l.msg, userW, m.width)
-		if l.tag != "" {
-			ls[len(ls)-1] += l.tag
-		}
-		out = append(out, ls...)
-	}
-	return out
-}
-
-func (m appModel) header() string {
-	if m.filter == "" {
-		return "Direct messages (all conversations)"
-	}
-	info, known := m.a.v.ContactInfo(m.filter)
-	parts := []string{"@" + m.filter}
-	switch {
-	case !known:
-		parts = append(parts, "no messages yet")
-	case len(info.Pending) > 0:
-		parts = append(parts, FgRed+"IDENTITY CHANGED — compare /sn, then /accept"+Reset+Bold)
-	case info.Verified:
-		parts = append(parts, FgGreen+"verified"+Reset+Bold)
-	default:
-		parts = append(parts, "not verified — /sn")
-	}
-	if info.HasSession {
-		if info.Stalled != "" {
-			parts = append(parts, FgRed+"PQ ratchet stalled — /reset"+Reset+Bold)
-		} else {
-			parts = append(parts, fmt.Sprintf("PQ ratchet steps: ML-KEM %d, FrodoKEM %d", info.MLKEM, info.Frodo))
-		}
-	}
-	return strings.Join(parts, " · ")
-}
-
-func (m appModel) unread() string {
-	var parts []string
-	for name, msgs := range m.a.v.GetAllMessages() {
-		if name == m.filter || m.filter == "" {
-			continue
-		}
-		n := 0
-		for i := min(m.seen[name], len(msgs)); i < len(msgs); i++ {
-			if !msgs[i].IsOut {
-				n++
-			}
-		}
-		if n > 0 {
-			parts = append(parts, fmt.Sprintf("@%s (%d)", name, n))
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	sort.Strings(parts)
-	return "New: " + strings.Join(parts, ", ") + " — /chat @user"
-}
-
-func (m appModel) statusLine() string {
-	switch {
-	case m.status != "" && m.statusBad:
-		return FgRed + clean(m.status) + Reset
-	case m.status != "":
-		return FgBrightBlk + clean(m.status) + Reset
-	case m.connErr != "" && m.connRetry:
-		return FgBrightYellow + "Offline: " + ended(clean(m.connErr)) + " Retrying; messages you send are queued." + Reset
-	case m.connErr != "":
-		return FgRed + clean(m.connErr) + Reset
-	}
-	if u := m.unread(); u != "" {
-		return FgCyan + u + Reset
-	}
-	if m.filter == "" {
-		return FgBrightBlk + "@user hello to write · /chat @user to open a chat · /help · " + m.leaveHint() + Reset
-	}
-	return FgBrightBlk + "/help · /chat all · Tab completes · " + m.leaveHint() + Reset
-}
-
-func (m appModel) leaveHint() string {
-	if m.embedded {
-		return "Esc: back to itter"
-	}
-	return "Esc quits"
-}
-
-func (m appModel) View() string {
-	if m.width == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString(Bold + "--- " + m.header() + " ---" + Reset + "\n")
-
-	lines := m.buildLines()
-	viewHeight := max(1, m.height-3)
-	scroll := min(m.scroll, max(0, len(lines)-viewHeight))
-	start := max(0, len(lines)-viewHeight-scroll)
-	end := min(len(lines), start+viewHeight)
-	for i := start; i < end; i++ {
-		b.WriteString(lines[i] + "\n")
-	}
-	for i := end - start; i < viewHeight; i++ {
-		b.WriteString("\n")
-	}
-	b.WriteString(m.statusLine() + "\n")
-	b.WriteString(m.ti.View())
-	return b.String()
-}
+func (m *chatModel) View() string { return m.ti.View() }
 
 // sendWorker delivers queued sends one at a time, in the order typed.
 func sendWorker(a *app, ch <-chan sendReq, deliver func(tea.Msg)) {
 	for req := range ch {
 		out, err := a.send(req.target, req.text)
-		deliver(sendDoneMsg{id: req.id, req: req, out: out, err: err, when: time.Now()})
+		deliver(sendDoneMsg{req: req, out: out, err: err})
 	}
 }
 
-// pollLoop keeps the conversation current: it long-polls the relay, flushes
+// pollLoop keeps the conversations current: it long-polls the relay, flushes
 // the outbox and looks after prekeys.
 func pollLoop(a *app, deliver func(tea.Msg)) {
 	backoff := 2 * time.Second
@@ -641,22 +629,4 @@ func pollLoop(a *app, deliver func(tea.Msg)) {
 			backoff = 2 * time.Second
 		}
 	}
-}
-
-func cmdShell() error {
-	if interactive() && needsFirstRun() {
-		if err := firstRun(os.Stdin, os.Stdout); err != nil {
-			return err
-		}
-	}
-	a, err := open()
-	if err != nil {
-		return err
-	}
-	m := newModel(a)
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	go sendWorker(a, m.sendCh, p.Send)
-	go pollLoop(a, p.Send)
-	_, err = p.Run()
-	return err
 }

@@ -1,7 +1,8 @@
 """Drives the real itter program in a pseudo-terminal against itter's own SSH
 server (the itter app's tests/dm_gate_server.py, no database) and a local
-in-memory relay: log in, open the DMs with `dm` (the first time: setup), go
-back with Esc, again with Ctrl-], leave itter with exit; then start again.
+in-memory relay: log in, type `dm` (the first time it makes the keys), have a
+chat with `dm @bob` and leave it with exit, Ctrl-], leave itter with exit;
+then start again.
 
     go build -o bin/ ./cmd/...
     python3 scripts/viewtest.py /path/to/itter-app bin
@@ -21,7 +22,9 @@ tmp = tempfile.mkdtemp(prefix="itter-viewtest-")
 key = os.path.join(tmp, "alice")
 subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "alice@test", "-f", key], check=True)
 pub = open(key + ".pub").read().strip()
-open(os.path.join(tmp, "users.txt"), "w").write("alice " + pub + "\n")
+bob_key = os.path.join(tmp, "bob")
+subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "bob@test", "-f", bob_key], check=True)
+open(os.path.join(tmp, "users.txt"), "w").write("alice " + pub + "\nbob " + open(bob_key + ".pub").read().strip() + "\n")
 relay_port, gate_port = free_port(), free_port()
 procs = []
 def start(cmd, cwd=None, ready=None):
@@ -86,25 +89,43 @@ try:
     pos = mark
     until(r"\x1b\]0;itter\x07"); ok("title set")
     send("dm\r")
-    until(r"Set up DMs on this computer now\?"); ok("dm opened the DM setup (alternate screen)")
-    send("\r")
-    out = until(r"Press Enter to open your DMs", timeout=90); ok("DMs set up")
-    if b"recovery" not in out.lower():
-        raise SystemExit("no recovery code shown: %r" % out[-800:])
-    ok("recovery code shown")
-    send("\r")
-    until(r"Direct messages \(all conversations\)"); ok("DM view shown")
-    until(r"Esc: back to itter"); ok("DM view says how to go back")
-    send("\x1b")
-    out = until(r"\x1b\[\?1049l"); ok("left the alternate screen")
-    send("help\r")
-    until(r"Your DMs, end-to-end encrypted"); ok("back in itter: help shows the dm line for the program")
+    out = until(r"itter recovery-code", timeout=90); ok("the first dm made the keys")
+    until(r"Just\.\.\.silence\. Say hi to someone: \x1b\[0m\x1b\[1mdm @user"); ok("dm: nothing yet, and how to start")
+    until(r"\(alice\)itter> "); ok("itter's prompt is back")
+    if b"[Y/n]" in seen or b"\x1b[?1049h" in seen:
+        raise SystemExit("the first dm asked something, or took the screen away: %r" % seen[-800:])
+    ok("no questions, no screen of its own")
+    send("dm @nobody\r")
+    until(r"There's no itter user @nobody"); until(r"\(alice\)itter> "); ok("dm to nobody says so and stays in itter")
+
+    # bob (another computer) gets DMs; then the chat.
+    bob_env = dict(env, HOME=os.path.join(tmp, "bobhome"), ITTER_DIR=os.path.join(tmp, "bobstate"), ITTER_KEY=bob_key)
+    os.makedirs(bob_env["HOME"])
+    def bob(*args):
+        r = subprocess.run([os.path.join(BIN, "itter"), *args], env=bob_env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=120)
+        if r.returncode != 0:
+            raise SystemExit("bob: itter %s: %s%s" % (" ".join(args), r.stdout, r.stderr))
+        return r.stdout
+    bob("setup", "bob")
+    send("dm @bob\r")
+    until(r"\(alice\)@bob> "); ok("dm @bob: the prompt of the chat")
+    send("hello bob\r")
+    until(r"\(alice\)@bob> hello bob"); ok("the line stays where it was typed")
+    time.sleep(2.0)
+    if "hello bob" not in bob("read"):
+        raise SystemExit("bob did not get the message")
+    ok("bob got it")
+    bob("dm", "@alice", "hi alice")
+    until(r"@bob\x1b\[0m  hi alice", timeout=40); ok("what bob writes is printed")
+    send("exit\r")
+    until(r"\(alice\)itter> "); ok("exit: back at itter's prompt")
+    bob("dm", "@alice", "one more")
+    until(r"\x1b\]0;itter — 1 new DM \(type dm\)\x07", timeout=40); ok("a new DM shows in the title")
     send("\x1d")
-    until(r"Direct messages \(all conversations\)"); ok("Ctrl-] opened the DMs")
-    send("@alice hi me\r")
-    time.sleep(1.0)
-    send("\x1b")
-    until(r"\x1b\[\?1049l"); ok("Esc back again")
+    until(r"@bob\x1b\[0m  one more"); until(r"\(alice\)itter> "); ok("Ctrl-] typed dm: the new DM")
+    send("help\r")
+    until(r"Your new DMs, or write to a user"); ok("help has the dm line for the program")
     send("exit\r")
     until(r"Later!"); ok("itter said goodbye")
     _, status = os.waitpid(pid, 0)
@@ -125,14 +146,15 @@ try:
     if b"username" in out:
         raise SystemExit("asked for the username again")
     ok("second start: straight into itter")
-    send("dm @alice\r")
-    out = until(r"@alice")
-    until(r"Esc: back to itter")
-    if b"Set up DMs" in seen:
+    send("dm\r")
+    until(r"Nothing new\. All quiet on the DM front\."); until(r"\(alice\)itter> ")
+    if b"Making your keys" in seen:
         raise SystemExit("set up again")
-    ok("dm @alice opened that chat directly")
-    send("\x1b")
-    until(r"\x1b\[\?1049l"); ok("back")
+    ok("dm: nothing new, no setup")
+    send("dm @bob\r")
+    until(r"@bob\x1b\[0m  one more"); until(r"\(alice\)@bob> "); ok("dm @bob opens with how the chat stands")
+    send("\x03")
+    until(r"\(alice\)@bob> exit"); until(r"\(alice\)itter> "); ok("Ctrl-C leaves the chat, not itter")
     send("\x03")
     _, status = os.waitpid(pid, 0)
     ok("Ctrl-C ends the session as with ssh (exit %d)" % os.waitstatus_to_exitcode(status))

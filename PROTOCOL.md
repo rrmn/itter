@@ -197,7 +197,7 @@ keychain, or in `vault.key` when `ITTER_KEYFILE=1`).
 * A message from a device that is not on record for a known contact waits
   until the relay's directory has been asked. If the identity on record
   vouches for the device, it is a newly linked one: the user is told once
-  ("linked a new device"), nothing else changes. If not, the message is
+  ("added a device"), nothing else changes. If not, the message is
   dropped and the user is told that someone used the contact's name.
 * **An identity never changes without the user.** If a contact later shows a
   different account identity, the conversation stops in both directions:
@@ -294,10 +294,19 @@ The program shows itter's own SSH session (`itter`), logged in with the
 account's SSH key, and passes it through untouched. It tells itter that it is
 the program in its SSH version string (`SSH-2.0-itterclient_<version>`), and
 itter answers its `dm` command with `ESC ] 7777 ; itter-client ; dm [;@user] BEL`
-instead of text; the program takes that out of the stream and opens the DMs.
-Nothing about the DMs goes to itter: they keep travelling encrypted through
-the relay, as above. A server that sends the marker can only make the program
-open the DM view, nothing else.
+instead of text; the program takes that out of the stream and has the
+terminal from there: it prints the new DMs, or is the chat with that user
+until `exit`, on the lines that follow. What itter sends in the meantime (its
+next prompt) is shown after that. Nothing about the DMs goes to itter: they
+keep travelling encrypted through the relay, as above.
+
+In `watch`, itter also says where the names in its sidebar are:
+`soul;<row>;<user>` for each, then `souls;<column>;<width>;<top>;<rows>`. The
+program writes the number of new DMs next to those names, and below them
+anyone else who wrote. itter only says where the names are; the numbers never
+leave the program. A server that sends these markers can only make the program
+show the new DMs, open a chat, or put those numbers on the screen, nothing
+else.
 
 Releases are signed: `SHA256SUMS` (which lists the archives, `VERSION` and
 `install.sh`) carries a composite signature (Ed25519 + ML-DSA-87 + SLH-DSA)

@@ -28,15 +28,16 @@ import (
 const usage = `itter: itter.sh in your terminal, now with DMs.
 
 ` + "`itter`" + ` is itter as you know it from ssh, logged in with your SSH key.
-In there, type dm (or press Ctrl-]) for your DMs. Esc comes back.
+In there:
+  dm                           your new DMs
+  dm @<user>                   write to someone (exit comes back)
 
 DMs are end-to-end encrypted on your computer, and post-quantum. No RSA
 anywhere. The nerdy details: https://github.com/rrmn/itter-client
 
 everyday:
-  itter                        open itter (dm in there opens your DMs)
-  itter dms                    open just your DMs (/help in there)
-  itter dm @<user> <msg>       send one message, done
+  itter                        open itter
+  itter dm @<user> [<msg>]     write to someone; with <msg>: send it, done
   itter read [@<user>] [n]     new messages; with @user, the last n
   itter contacts               who you talk to, and who's verified
   itter status                 account, relay, unread and unsent messages
@@ -82,8 +83,8 @@ func main() {
 	args := os.Args[2:]
 	var err error
 	switch os.Args[1] {
-	case "dms":
-		err = cmdShell()
+	case "dms": // what it was called before a chat was a prompt
+		err = cmdRead(args)
 	case "version", "--version", "-v":
 		err = cmdVersion()
 	case "update":
@@ -148,7 +149,7 @@ func report(err error) int {
 	if term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("NO_COLOR") == "" {
 		label = FgRed + label + Reset
 	}
-	fmt.Fprintf(os.Stderr, "%s %s\n", label, sentence(explainLocal(err)))
+	fmt.Fprintf(os.Stderr, "%s %s\n", label, outside(sentence(explainLocal(err))))
 	return 1
 }
 
@@ -337,18 +338,26 @@ func cmdSetup(args []string) error {
 	if !api.ValidUsername(username) {
 		return userErrf("Invalid username. Must be 3-20 characters (letters, numbers, underscores).")
 	}
-	done, err := setupDevice(username)
+	done, err := setupDevice(username, false)
 	if err != nil || !done {
 		return err
 	}
-	fmt.Println("Run itter to chat. Tip: compare safety numbers with the people you write")
-	fmt.Println("to (itter sn @user), somewhere you trust. That's how you know it's really them.")
+	fmt.Println("Run itter, then: dm @user")
 	return nil
 }
 
 // setupDevice makes this the first device of an account, or finishes a
 // setup that was interrupted. done is false if there was nothing to do.
-func setupDevice(username string) (done bool, err error) {
+//
+// `itter setup` says what it does as it goes and shows the recovery code.
+// The first dm (quiet) does not: it says that it makes keys, and where the
+// recovery code is.
+func setupDevice(username string, quiet bool) (done bool, err error) {
+	say := func(format string, args ...any) {
+		if !quiet {
+			fmt.Printf(format, args...)
+		}
+	}
 	rc, err := newRelay()
 	if err != nil {
 		return false, err
@@ -371,7 +380,7 @@ func setupDevice(username string) (done bool, err error) {
 			fmt.Printf("Already set up as @%s. Nothing to do.\n", me)
 			return false, nil
 		}
-		fmt.Printf("Resuming setup for @%s...\n", me)
+		say("Resuming setup for @%s...\n", me)
 	}
 	a := newApp(v, rc)
 	if v == nil || !registered(v) {
@@ -390,19 +399,22 @@ func setupDevice(username string) (done bool, err error) {
 			case relay.Status(err) != http.StatusGone:
 				return false, userErrf("%s Nothing was set up.", ended(explain(err)))
 			}
-			fmt.Println("Making your identity (Ed25519 + ML-DSA-87 + SLH-DSA, X25519)...")
+			say("Making your identity (Ed25519 + ML-DSA-87 + SLH-DSA, X25519)...\n")
+			if quiet {
+				fmt.Println("Making your keys (post-quantum, of course)...")
+			}
 			if v, err = vault.Create(dir, username); err != nil {
 				return false, err
 			}
 			a.setVault(v)
 		}
-		if err := a.register(username, keys); err != nil {
+		if err := a.register(username, keys, quiet); err != nil {
 			return false, err
 		}
 	}
 	name, id := v.Me()
 
-	fmt.Println("Making prekeys (X25519 + ML-KEM-1024 + FrodoKEM-1344)...")
+	say("Making prekeys (X25519 + ML-KEM-1024 + FrodoKEM-1344)...\n")
 	if err := a.publishPreKeys(v.LatestSPK() == nil, otpkBatch); err != nil {
 		return false, userErrf("Couldn't publish prekeys: %s Run `itter setup %s` again to finish.", ended(explainLocal(err)), name)
 	}
@@ -414,13 +426,16 @@ func setupDevice(username string) (done bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	fmt.Printf("\nDone! This computer is @%s now.\nFingerprint: %s\n\n", name, pqc.Fingerprint(id.Pub.Encode()))
+	say("\nDone! This computer is @%s now.\nFingerprint: %s\n\n", name, pqc.Fingerprint(id.Pub.Encode()))
+	if quiet {
+		fmt.Println("Done! One thing: write down your recovery code. itter recovery-code shows it.")
+	}
 	return true, nil
 }
 
 // register binds this device's new identity to the itter account: a
 // signature from an SSH key of the account, and the identity's own.
-func (a *app) register(username string, keys *accountKeys) error {
+func (a *app) register(username string, keys *accountKeys, quiet bool) error {
 	v := a.v
 	_, id := v.Me()
 	var code []byte
@@ -428,8 +443,11 @@ func (a *app) register(username string, keys *accountKeys) error {
 		return err
 	}
 	// Shown BEFORE registering: once the relay has the identity, this code is
-	// the only way back in without this vault.
-	printRecovery(code)
+	// the only way back in without this vault. (The first dm does not show it:
+	// it says where it is, and the vault has it for as long as it exists.)
+	if !quiet {
+		printRecovery(code)
+	}
 
 	idEnc := id.Pub.Encode()
 	recKey, err := pqc.RecoveryPublic(code)
@@ -437,7 +455,9 @@ func (a *app) register(username string, keys *accountKeys) error {
 		return err
 	}
 	var name string
-	fmt.Println("Telling the DM relay...")
+	if !quiet {
+		fmt.Println("Telling the DM relay...")
+	}
 	err = keys.withAccountKeys(func(signers []ssh.Signer) error {
 		ts := time.Now().Unix()
 		payload := api.RegPayload(username, idEnc, recKey, ts)
@@ -634,7 +654,7 @@ func cmdSafetyNumber(args []string) error {
 		return err
 	}
 	for _, line := range a.safetyReport(args[0]) {
-		fmt.Println(line)
+		fmt.Println(outside(line))
 	}
 	return nil
 }
@@ -653,35 +673,35 @@ func (a *app) safetyReport(who string) []string {
 		case berr != nil:
 			return []string{fmt.Sprintf("No chat with @%s yet. %s", peer, ended(explain(berr)))}
 		case dir == nil:
-			return []string{fmt.Sprintf("@%s doesn't have DMs yet (or isn't on itter).", peer)}
+			return []string{fmt.Sprintf("@%s doesn't do DMs yet (or isn't on itter).", peer)}
 		}
 		return []string{
-			fmt.Sprintf("No conversation with @%s yet. If you start one now, the safety number will be:", dir.name),
+			fmt.Sprintf("No chat with @%s yet. Start one, and this will be your safety number:", dir.name),
 			"  " + a.safetyNumber(dir.identity),
 		}
 	}
-	state := "NOT verified"
 	if info.Verified {
-		state = "verified"
+		out = append(out, fmt.Sprintf("Your safety number with @%s (verified: it's really them):", peer),
+			"  "+a.safetyNumber(info.Identity))
+	} else {
+		out = append(out, fmt.Sprintf("Your safety number with @%s:", peer),
+			"  "+a.safetyNumber(info.Identity),
+			fmt.Sprintf("Same on @%s's screen? Then it's really them: /verify @%s", peer, peer))
 	}
-	out = append(out,
-		fmt.Sprintf("Safety number with @%s (%s):", peer, state),
-		"  "+a.safetyNumber(info.Identity),
-		fmt.Sprintf("Compare it with @%s in person or over a channel you trust; if it matches: verify @%s", peer, peer))
 	if info.Devices > 1 {
-		out = append(out, fmt.Sprintf("@%s uses %d devices; the number above covers all of them.", peer, info.Devices))
+		out = append(out, fmt.Sprintf("@%s has %d devices. One number for all of them.", peer, info.Devices))
 	}
 	if info.HasSession {
-		out = append(out, fmt.Sprintf("Post-quantum ratchet steps so far: ML-KEM %d, FrodoKEM %d", info.MLKEM, info.Frodo))
+		out = append(out, fmt.Sprintf("Post-quantum ratchet so far: ML-KEM %d steps, FrodoKEM %d.", info.MLKEM, info.Frodo))
 		if info.Stalled != "" {
-			out = append(out, fmt.Sprintf("Warning: a post-quantum ratchet is stalled (%s). `reset @%s` starts a fresh session.", info.Stalled, peer))
+			out = append(out, stallLine(peer, info.Stalled))
 		}
 	}
 	if len(info.Pending) > 0 {
 		out = append(out,
-			fmt.Sprintf("A DIFFERENT identity claims to be @%s (%d message(s) held). Its safety number would be:", peer, info.Held),
+			fmt.Sprintf("%s someone new says they're @%s (%d message(s) wait). Their safety number:", identityAlarm, peer, info.Held),
 			"  "+a.safetyNumber(info.Pending),
-			fmt.Sprintf("Only if that matches what @%s shows: accept @%s", peer, peer))
+			fmt.Sprintf("Same on @%s's screen? Then: /accept @%s", peer, peer))
 	} else if berr == nil && dir != nil && !pqc.IdentityEqual(dir.identity, info.Identity) {
 		out = append(out,
 			fmt.Sprintf("Note: the relay now lists a different identity for @%s. Its safety number would be:", peer),
@@ -708,7 +728,7 @@ func cmdTrust(args []string, what string) error {
 		}
 		if !(len(args) > 1 && args[1] == "--yes") {
 			// Verifying means: this exact number was compared. Show it.
-			fmt.Printf("Safety number with @%s:\n  %s\n", peer, a.safetyNumber(info.Identity))
+			fmt.Printf("Your safety number with @%s:\n  %s\n", peer, a.safetyNumber(info.Identity))
 			if !confirm(fmt.Sprintf("Does @%s see exactly the same number on their device? Type YES: ", peer), "YES") {
 				return &byeErr{"Okay, not marked as verified."}
 			}
@@ -724,7 +744,7 @@ func cmdTrust(args []string, what string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(msg)
+	fmt.Println(outside(msg))
 	return nil
 }
 
@@ -848,8 +868,11 @@ func cmdStatus() error {
 // --- one-shot messaging ---
 
 func cmdDM(args []string) error {
+	if len(args) == 1 && interactive() {
+		return cmdChat(args[0])
+	}
 	if len(args) < 2 {
-		return userErrf("usage: itter dm @<user> <msg>")
+		return userErrf("usage: itter dm @<user> [<msg>]")
 	}
 	a, err := open()
 	if err != nil {
@@ -880,7 +903,7 @@ func cmdDM(args []string) error {
 			i--
 		}
 		for _, m := range msgs[i:] {
-			fmt.Println(clean(m.Text))
+			fmt.Println(outside(clean(m.Text)))
 		}
 		return userErrf("NOT delivered to @%s", out.Target)
 	}
@@ -900,7 +923,28 @@ func say(line string) {
 	if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("NO_COLOR") != "" {
 		line = plain(line)
 	}
-	fmt.Println(line)
+	fmt.Println(outside(line))
+}
+
+// cmdChat is `itter dm @user` without a message: the chat, without itter
+// around it.
+func cmdChat(target string) error {
+	if needsFirstRun() {
+		if err := firstRun(os.Stdin, os.Stdout); err != nil {
+			return err
+		}
+	}
+	a, err := open()
+	if err != nil {
+		return err
+	}
+	h := &dmHub{out: os.Stdout, cooked: func() {}, raw: func() {}}
+	h.start(a)
+	if err := h.chat(a, target); err != nil {
+		return err
+	}
+	fmt.Println("Later!")
+	return nil
 }
 
 func cmdRead(args []string) error {

@@ -17,6 +17,7 @@ const (
 	Bold           = "\033[1m"
 	FgRed          = "\033[31m"
 	FgGreen        = "\033[32m"
+	FgMagenta      = "\033[35m"
 	FgCyan         = "\033[36m"
 	FgBrightYellow = "\033[93m"
 	FgBrightBlk    = "\033[90m"
@@ -123,6 +124,35 @@ func wrapPre(text string, maxWidth int) []string {
 }
 
 var ansiRE = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+var slashRE = regexp.MustCompile(`(^|[\s(])/(sn|verify|unverify|accept|reset|ignore|unignore)\b`)
+
+var tagRE = regexp.MustCompile(`(^|[^\w])(#\w(?:[\w-]*\w)?|@\w{3,20})`)
+
+// itterColors colours #channels and @users the way itter does in eets:
+// channels magenta, users cyan, you yellow.
+func itterColors(text, me string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range tagRE.FindAllStringSubmatchIndex(text, -1) {
+		s, e := m[4], m[5]
+		color := FgMagenta
+		if text[s] == '@' {
+			color = FgCyan
+			if strings.EqualFold(text[s+1:e], me) {
+				color = FgBrightYellow
+			}
+		}
+		b.WriteString(text[last:s] + color + text[s:e] + Reset)
+		last = e
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// outside turns what a notice says to type in a chat ("/accept @bob") into
+// what does the same from the command line ("itter accept @bob").
+func outside(s string) string { return slashRE.ReplaceAllString(s, "${1}itter $2") }
 
 // plain removes colour codes, for output that does not go to a terminal.
 func plain(s string) string { return ansiRE.ReplaceAllString(s, "") }

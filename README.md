@@ -15,8 +15,9 @@ That's it. It installs itter and starts it. Next time, just type `itter`.
 
 *   **Same itter**: everything you know from `ssh app.itter.sh`. It logs in
     with your SSH key, wherever ssh finds it (1Password, ssh-agent, `~/.ssh`).
-*   **DMs**: type `dm` (or press Ctrl-]) in itter. Esc brings you back. New
-    DMs show in the terminal's title.
+*   **DMs**: `dm @user` in itter, then type. `exit` comes back. `dm` alone
+    shows what's new. New DMs show in the terminal's title, and in `watch`
+    next to the names: `@mira (2)`.
 *   **End-to-end encrypted**: only you and the people you write to can read
     your DMs. Not itter, not us, not anyone else.
 *   **Post-quantum**: a Triple Ratchet that holds even if RSA, elliptic
@@ -44,14 +45,23 @@ curl -fsSL https://itter.sh/install | sh
 
 *   **First time**: `itter` asks for your itter username. A new one signs
     you up.
-*   **DMs**: type `dm` (or `dm @user`) in itter. The first time, it sets
-    this computer up and shows a **recovery code**. Write it down! Lose this
-    computer, and it's the only way to set up DMs for your account again.
-*   **In the DMs**: `@user hello` writes to someone, `/chat @user` opens a
-    chat, Tab completes, `/help` shows the rest.
-*   **Safety numbers**: compare `itter sn @user` with the other person,
-    somewhere you trust, then `itter verify @user`. That's how you know it's
-    really them.
+*   **DMs**: `dm @user` in itter. What they write shows up, what you type
+    goes to them, `exit` comes back:
+    ```
+    (alice)itter> dm @bob
+    @bob  saw your eet from the train
+    (alice)@bob> ha, yes
+    (alice)@bob> exit
+    (alice)itter>
+    ```
+    `dm` alone (or Ctrl-]) shows your new DMs.
+*   **Recovery code**: the first `dm` makes this computer's keys. Then run
+    `itter recovery-code` and write the code down. Lose this computer, and
+    it's the only way to set up DMs for your account again.
+*   **Safety numbers**: `/sn` in a chat. Compare it with the other person,
+    somewhere you trust, then `/verify`. That's how you know it's really
+    them. (`/help` in a chat has the rest. From the command line:
+    `itter sn @user`, `itter verify @user`.)
 *   **More devices**: run `itter` on the new one and type `dm`. It shows a
     code: type `itter approve <code>` on your first device. Both get
     everything from then on (not the old messages).
@@ -62,6 +72,7 @@ Commands, for scripts and quick use:
 
 | | |
 |---|---|
+| `itter dm @user` | write to someone, without itter around it |
 | `itter dm @user <msg>` | send one message |
 | `itter read` | what's new (`itter read @user 50` for history) |
 | `itter status` | account, relay, unread and unsent messages |
@@ -75,7 +86,6 @@ Commands, for scripts and quick use:
 | `itter recovery-code` | your recovery code again (first device) |
 | `itter recover <username>` | first device lost? free the account with the code |
 | `itter burn` | wipe this device (on the first device, also your DM identity) |
-| `itter dms` | just the DMs |
 | `itter version` | this program's version and release key |
 | `itter update` | get the newest release (`--check` only looks) |
 
@@ -84,8 +94,9 @@ first `dm` does, for scripts.
 
 **Someone's identity changed?** (They started over, or it's an attack.) The
 chat stops: nothing is sent, their new messages wait unread, and you see the
-new safety number. `itter accept @user` goes on with it. Someone who just
-adds a device keeps their identity: you get a one-line note.
+new safety number. `/accept` in the chat (or `itter accept @user`) goes on
+with it. Someone who just adds a device keeps their identity: you get a
+one-line note.
 
 **Ignoring**: `itter ignore @user` uses itter's own ignore list. Their DMs
 are dropped at the relay, and they aren't told.

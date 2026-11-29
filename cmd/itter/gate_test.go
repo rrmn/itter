@@ -395,14 +395,14 @@ func TestFirstRun(t *testing.T) {
 		if !needsFirstRun() {
 			t.Fatal("a device without a vault does not need a first run?")
 		}
-		out, err := run(alice, "@alice\n\n")
+		out, err := run(alice, "@alice\n")
 		if err != nil {
 			t.Fatalf("first run: %v\n%s", err, out)
 		}
-		for _, want := range []string{"Your itter username", "RECOVERY CODE", "Done! This computer is @alice now.", "compare safety numbers", "Press Enter to open the chat"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("first run does not show %q:\n%s", want, out)
-			}
+		// Who are you, then two lines: that keys are made, and where the
+		// recovery code is. No wizard.
+		if want := "Your itter username: Making your keys (post-quantum, of course)...\nDone! One thing: write down your recovery code. itter recovery-code shows it.\n"; out != want {
+			t.Errorf("the first run says\n%q\nwant\n%q", out, want)
 		}
 		alice.use()
 		if needsFirstRun() {
@@ -420,9 +420,12 @@ func TestFirstRun(t *testing.T) {
 		t.Setenv("ITTER_USER", "")
 		t.Setenv("LOGNAME", "someone_else")
 		t.Setenv("USER", "bob")
-		out, err := run(bob, "\n\n")
-		if err != nil || !strings.Contains(out, "Your itter username [bob]:") || !strings.Contains(out, "This computer is @bob") {
+		out, err := run(bob, "\n")
+		if err != nil || !strings.Contains(out, "Your itter username [bob]:") {
 			t.Fatalf("first run: %v\n%s", err, out)
+		}
+		if name, err := vault.ReadUsername(bob.dir); err != nil || name != "bob" {
+			t.Fatalf("set up for %q (%v), want bob", name, err)
 		}
 		t.Setenv("USER", "not a valid name!")
 		if got := guessUsername(); got != "someone_else" {
@@ -443,7 +446,7 @@ func TestFirstRun(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("typed %q: %v\n%s", typed, err, out)
 			}
-			if vault.Exists(nobody.dir) || strings.Contains(out, "RECOVERY CODE") {
+			if vault.Exists(nobody.dir) || strings.Contains(out, "Making your keys") {
 				t.Fatalf("typed %q: something was set up\n%s", typed, out)
 			}
 		}
@@ -464,13 +467,13 @@ func TestFirstRun(t *testing.T) {
 		}
 		laptop := carol.second(t)
 
-		// "n": nothing happens. And nothing was made up front: a recovery code
-		// shown here would belong to an identity that never comes to be.
+		// "n": nothing happens. And nothing was made up front: keys made here
+		// would belong to an identity that never comes to be.
 		out, err := run(laptop, "carol\nn\n")
 		if err == nil || !strings.Contains(out, "@carol already has DMs on another device") || vault.Exists(laptop.dir) {
 			t.Fatalf("declined: %v, exists=%v\n%s", err, vault.Exists(laptop.dir), out)
 		}
-		if strings.Contains(out, "RECOVERY CODE") || strings.Contains(out, "Making your identity") {
+		if strings.Contains(out, "Making your keys") {
 			t.Fatalf("an identity was generated for an account that has one:\n%s", out)
 		}
 
@@ -480,7 +483,7 @@ func TestFirstRun(t *testing.T) {
 		defer func() { linkPoll = old }()
 		done := make(chan error, 1)
 		go func() {
-			_, err := run(laptop, "carol\n\n\n")
+			_, err := run(laptop, "carol\n\n")
 			done <- err
 		}()
 		var secret []byte
@@ -551,7 +554,11 @@ func TestFirstRun(t *testing.T) {
 		old := interactive
 		interactive = func() bool { return false }
 		defer func() { interactive = old }()
-		err := cmdShell()
+		err := cmdDM([]string{"@bob"})
+		if err == nil || !strings.Contains(err.Error(), "usage: itter dm") {
+			t.Fatalf("a chat without a terminal: %v", err)
+		}
+		err = cmdDM([]string{"@bob", "hi"})
 		if err == nil || !strings.Contains(err.Error(), "isn't set up for DMs yet") || !strings.Contains(err.Error(), "Run itter and type dm") {
 			t.Fatalf("got %v", err)
 		}

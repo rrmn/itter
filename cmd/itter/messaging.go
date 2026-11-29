@@ -178,22 +178,24 @@ func (a *app) safetyNumber(theirs []byte) string {
 	return pqc.SafetyNumber(a.v.AccountIdentity(), theirs)
 }
 
-const firstContactNotice = "New conversation with @%s, end-to-end encrypted. Not verified yet: `sn @%s` shows the safety number to compare."
-
 // announceChange tells the user that a contact shows a different identity.
 // An identity never changes without the user saying so. The safety number
 // gets a line of its own, so it can be read out and compared. It runs inside
 // v.Update and returns the number of lines added.
 func (a *app) announceChange(peer string, identity []byte, verified bool) int {
-	than := "before"
+	what := "a new identity"
 	if verified {
-		than = "the one you verified"
+		what = "a new identity, not the one you verified"
 	}
-	a.v.AddSystem(peer, fmt.Sprintf("IDENTITY CHANGED: @%s now shows a different identity than %s. That usually means they set up DMs from scratch (a reinstall, or their first device was lost); it is also what an attacker in the middle looks like. Until you decide, nothing is sent to it and its messages are held unread. The new safety number is:", peer, than))
+	a.v.AddSystem(peer, fmt.Sprintf("%s @%s has %s. New computer? Or someone in the middle. Nothing goes in or out until you decide. The new safety number:", identityAlarm, peer, what))
 	a.v.AddSystem(peer, a.safetyNumber(identity))
-	a.v.AddSystem(peer, fmt.Sprintf("Compare it with @%s over a channel you trust, then: accept @%s", peer, peer))
+	a.v.AddSystem(peer, fmt.Sprintf("Same on @%s's screen? Then: /accept @%s", peer, peer))
 	return 3
 }
+
+// identityAlarm starts what is said when someone's identity changes: the one
+// thing in a chat that is loud.
+const identityAlarm = "IDENTITY CHANGED:"
 
 // --- the relay's directory ---
 
@@ -313,13 +315,13 @@ func (a *app) learn(peer string, d *dirInfo, quiet bool, b *batch) bool {
 		}
 		return false
 	case vault.IdentityNew:
-		a.v.AddSystem(peer, fmt.Sprintf(firstContactNotice, peer, peer))
-		b.added++
+		// Nothing to say: a first hello is not an occasion for a notice. The
+		// safety number is there when the user asks (/sn).
 		a.v.SetDevices(peer, d.list.Version(), d.keys(), d.devices(""))
 	default:
 		added, taken := a.v.SetDevices(peer, d.list.Version(), d.keys(), d.devices(""))
 		if taken && added > 0 && !quiet {
-			a.v.AddSystem(peer, fmt.Sprintf("@%s linked a new device (%d in use now). The identity you know vouches for it; the safety number stays the same.", peer, len(d.bundles)))
+			a.v.AddSystem(peer, fmt.Sprintf("@%s added a device (%d now). Same safety number.", peer, len(d.bundles)))
 			b.added++
 		}
 	}
@@ -372,8 +374,13 @@ func (a *app) replay(peer string, held [][]byte, b *batch) {
 	}
 }
 
+// errNoDMs is for an itter user who has never typed dm.
+func errNoDMs(name string) error {
+	return userErrf("@%s doesn't do DMs yet. Tell them: itter.sh/install, then dm.", name)
+}
+
 func errBlocked(name string) error {
-	return userErrf("@%s shows a different identity than the one on record, so: not sent. Compare the new safety number (`sn @%s`), then `accept @%s`.", name, name, name)
+	return userErrf("@%s shows a different identity than the one on record, so: not sent. Compare the new safety number (/sn @%s), then /accept @%s.", name, name, name)
 }
 
 // errGone and errChanged are what the relay answers when a queued message
@@ -562,7 +569,7 @@ func (a *app) sendPayload(target, text string, control []byte) (sendOutcome, err
 		case relay.Status(err) == http.StatusNotFound:
 			return sendOutcome{}, userErrf("There's no itter user @%s.", target)
 		case relay.Status(err) == http.StatusGone:
-			return sendOutcome{}, userErrf("@%s doesn't have DMs yet. They need the itter client (itter.sh/install) and to type dm once.", target)
+			return sendOutcome{}, errNoDMs(target)
 		case err != nil && relay.Status(err) == 0 && !isUserErr(err), err != nil && relay.Status(err) >= 400:
 			return sendOutcome{}, userErrf("%s Not every device of @%s has a session yet, so it couldn't be queued either.", ended(explain(err)), target)
 		case err != nil:
@@ -1021,7 +1028,7 @@ func (a *app) finish(b *batch) {
 		if sender == me {
 			continue // a lost copy from one's own device is not worth a word
 		}
-		a.v.AddSystem(sender, fmt.Sprintf("%d message(s) from @%s could not be decrypted and were dropped. If this keeps happening, `reset @%s` and ask them to send again.", n, sender, sender))
+		a.v.AddSystem(sender, fmt.Sprintf("%d message(s) from @%s could not be decrypted and were dropped. If this keeps happening, /reset @%s and ask them to send again.", n, sender, sender))
 		b.added++
 	}
 	for sender, n := range b.early {
@@ -1161,7 +1168,7 @@ func (a *app) accept(peer string) (string, error) {
 			return &userErr{err.Error()}
 		}
 		sn, nHeld = a.safetyNumber(d.identity), len(held)
-		a.v.AddSystem(peer, fmt.Sprintf("You accepted @%s's new identity (safety number %s). It is not verified yet: `verify @%s` once you have compared it.", peer, sn, peer))
+		a.v.AddSystem(peer, fmt.Sprintf("Okay, @%s's new identity it is. Not verified yet: /verify @%s once you've compared.", peer, peer))
 		a.learn(peer, d, true, b)
 		a.replay(peer, held, b)
 		a.finish(b)
@@ -1170,9 +1177,9 @@ func (a *app) accept(peer string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	msg := fmt.Sprintf("Accepted @%s's new identity, safety number %s. Not verified yet.", peer, sn)
+	msg := fmt.Sprintf("Okay, @%s's new identity it is (safety number %s). Not verified yet.", peer, sn)
 	if nHeld > 0 {
-		msg += fmt.Sprintf(" The %d held message(s) are in the chat now.", nHeld)
+		msg += fmt.Sprintf(" The %d message(s) that waited are in the chat now.", nHeld)
 	}
 	return msg, nil
 }
@@ -1187,16 +1194,16 @@ func (a *app) reset(peer string) (string, error) {
 	err := a.v.Update(func() error {
 		a.v.ResetSessions(peer)
 		a.v.FailOutboxFor(peer)
-		a.v.AddSystem(peer, fmt.Sprintf("You reset the session with @%s.", peer))
+		a.v.AddSystem(peer, fmt.Sprintf("Fresh start with @%s.", peer))
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
 	if _, err := a.sendPayload(peer, "", pqc.PackControl(pqc.KindReset)); err != nil {
-		return fmt.Sprintf("Session with @%s reset. A fresh one starts with your next message (%s).", peer, explain(err)), nil
+		return fmt.Sprintf("Fresh start with @%s, from your next message on. (%s)", peer, explain(err)), nil
 	}
-	return fmt.Sprintf("Session with @%s reset; a fresh one is set up.", peer), nil
+	return fmt.Sprintf("Fresh start with @%s.", peer), nil
 }
 
 func (a *app) setVerified(peer string, verified bool) (string, error) {
@@ -1211,10 +1218,9 @@ func (a *app) setVerified(peer string, verified bool) (string, error) {
 		return "", err
 	}
 	if verified {
-		info, _ := a.v.ContactInfo(peer)
-		return fmt.Sprintf("@%s marked as verified for safety number %s.", peer, a.safetyNumber(info.Identity)), nil
+		return fmt.Sprintf("Verified. It's really @%s.", peer), nil
 	}
-	return fmt.Sprintf("@%s is no longer marked as verified.", peer), nil
+	return fmt.Sprintf("Okay, @%s is no longer verified.", peer), nil
 }
 
 // --- prekeys ---

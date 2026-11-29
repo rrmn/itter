@@ -157,9 +157,9 @@ func (a *app) requestLink(username string, keys *accountKeys) error {
 	fmt.Println()
 	fmt.Println("    itter approve " + api.FormatRecovery(secret))
 	fmt.Println()
-	fmt.Println("  (in the itter shell: /approve <code>). The code is used once and is")
-	fmt.Println("  worthless afterwards. Do not send it through anything you do not trust:")
-	fmt.Println("  whoever has it while this device waits could link a device of their own.")
+	fmt.Println("  The code is used once and is worthless afterwards. Do not send it")
+	fmt.Println("  through anything you do not trust: whoever has it while this device")
+	fmt.Println("  waits could link a device of their own.")
 	fmt.Println()
 	fmt.Println("Waiting for the other device...")
 
@@ -372,9 +372,9 @@ func (a *app) setIgnore(peer string, ignore bool) (string, error) {
 	err := a.rc.SetIgnore(a.auth(), peer, ignore)
 	switch {
 	case relay.Status(err) == http.StatusNotFound:
-		return "", userErrf("there is no itter user @%s", peer)
+		return "", userErrf("There's no itter user @%s. Are you making stuff up?", peer)
 	case relay.Status(err) == http.StatusBadRequest:
-		return "", userErrf("you cannot ignore yourself")
+		return "", userErrf("You cannot ignore yourself. (That's what my psychologist said)")
 	case err != nil:
 		return "", err
 	}
@@ -390,9 +390,9 @@ func (a *app) setIgnore(peer string, ignore bool) (string, error) {
 		}
 		if _, known := a.v.ContactInfo(peer); known || len(a.v.GetMessages(peer)) > 0 {
 			if ignore {
-				a.v.AddSystem(peer, fmt.Sprintf("You ignore @%s now. Their messages no longer reach you.", peer))
+				a.v.AddSystem(peer, fmt.Sprintf("Okay, @%s will now be ignored. Their DMs won't reach you. Phew.", peer))
 			} else {
-				a.v.AddSystem(peer, fmt.Sprintf("You stopped ignoring @%s.", peer))
+				a.v.AddSystem(peer, fmt.Sprintf("Okay, @%s is forgiven. Their DMs reach you again.", peer))
 			}
 		}
 		return nil
@@ -401,9 +401,9 @@ func (a *app) setIgnore(peer string, ignore bool) (string, error) {
 		return "", uerr
 	}
 	if ignore {
-		return fmt.Sprintf("Ignoring @%s: their DMs no longer reach you, and they are not told. (It is the same list as `ignore` on itter.) Undo: unignore @%s", peer, peer), nil
+		return fmt.Sprintf("Okay, @%s will now be ignored, here and on itter. They aren't told. Phew. (/unignore @%s forgives.)", peer, peer), nil
 	}
-	return fmt.Sprintf("No longer ignoring @%s.", peer), nil
+	return fmt.Sprintf("Okay, @%s is forgiven. Their DMs reach you again.", peer), nil
 }
 
 // Approving hands over the whole account, so it asks first: talking someone
@@ -507,6 +507,6 @@ func cmdIgnore(args []string, ignore bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(msg)
+	fmt.Println(outside(msg))
 	return nil
 }

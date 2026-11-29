@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -15,315 +18,465 @@ import (
 	"github.com/rrmn/itter-client/internal/vault"
 )
 
-// The shell is tested without a terminal: lines are "typed" into the model
-// and the rendered view is inspected.
+// A chat is tested without a terminal: lines are "typed" into it, and what it
+// would print is collected.
 
-type shellT struct {
-	t *testing.T
-	m appModel
+type chatT struct {
+	t       *testing.T
+	m       *chatModel
+	ch      chan sendReq
+	printed []string
 }
 
-func newShell(t *testing.T, u *user) *shellT {
-	s := &shellT{t: t, m: newModel(u.app())}
-	s.feed(tea.WindowSizeMsg{Width: 140, Height: 40})
-	return s
+func newChatT(t *testing.T, u *user, peer string) *chatT {
+	c := &chatT{t: t, ch: make(chan sendReq, 256)}
+	c.m = newChat(u.app(), peer, c.ch, 100)
+	c.m.sink = func(lines string) { c.printed = append(c.printed, strings.Split(lines, "\n")...) }
+	c.printed = append(c.printed, c.m.history()...)
+	return c
 }
 
-func (s *shellT) feed(msg tea.Msg) tea.Cmd {
-	next, cmd := s.m.Update(msg)
-	s.m = next.(appModel)
+func (c *chatT) feed(msg tea.Msg) tea.Cmd {
+	_, cmd := c.m.Update(msg)
 	return cmd
 }
 
-// run executes a command the model returned (a lookup, saving the read
-// markers) and feeds its result back, like bubbletea would.
-func (s *shellT) run(cmd tea.Cmd) {
-	for cmd != nil {
-		msg := cmd()
-		if msg == nil {
-			return
-		}
-		if _, quit := msg.(tea.QuitMsg); quit {
-			return
-		}
-		cmd = s.feed(msg)
+// run executes what an update asked for (a lookup, saving the read markers)
+// and feeds the results back, like bubbletea would. It reports whether the
+// chat asked to end. Timers are not waited for.
+func (c *chatT) run(cmd tea.Cmd) (quit bool) {
+	if cmd == nil {
+		return false
 	}
+	if strings.Contains(runtime.FuncForPC(reflect.ValueOf(cmd).Pointer()).Name(), "bubbletea.Tick") {
+		return false
+	}
+	var each []tea.Cmd
+	switch msg := cmd().(type) {
+	case tea.QuitMsg:
+		return true
+	case tea.BatchMsg:
+		each = msg
+	case noteMsg, sendDoneMsg, pollMsg:
+		return c.run(c.feed(msg))
+	default: // tea.Sequence hands out its commands in a type of its own
+		if v := reflect.ValueOf(msg); v.IsValid() && v.Kind() == reflect.Slice {
+			for i := 0; i < v.Len(); i++ {
+				if sub, ok := v.Index(i).Interface().(tea.Cmd); ok {
+					each = append(each, sub)
+				}
+			}
+		}
+	}
+	for _, sub := range each {
+		quit = c.run(sub) || quit
+	}
+	return quit
 }
 
-// line types a line and presses Enter; background work the line starts
-// (sends, lookups) is run to completion, like the real workers would.
-func (s *shellT) line(text string) {
-	s.t.Helper()
-	s.m.ti.SetValue(text)
-	s.run(s.feed(tea.KeyMsg{Type: tea.KeyEnter}))
+// line types a line and presses Enter; what the line starts (a lookup) is
+// run to completion. It reports whether that ended the chat.
+func (c *chatT) line(text string) bool {
+	c.t.Helper()
+	c.m.ti.SetValue(text)
+	return c.run(c.feed(tea.KeyMsg{Type: tea.KeyEnter}))
 }
 
 // deliver runs queued sends the way sendWorker does.
-func (s *shellT) deliver() {
+func (c *chatT) deliver() (quit bool) {
 	for {
 		select {
-		case req := <-s.m.sendCh:
-			out, err := s.m.a.send(req.target, req.text)
-			s.run(s.feed(sendDoneMsg{id: req.id, req: req, out: out, err: err, when: time.Now()}))
+		case req := <-c.ch:
+			out, err := c.m.a.send(req.target, req.text)
+			quit = c.run(c.feed(sendDoneMsg{req: req, out: out, err: err})) || quit
 		default:
-			return
+			return quit
 		}
 	}
 }
 
-// keys types text one key at a time (completion follows what is typed).
-func (s *shellT) keys(text string) {
-	for _, r := range text {
-		s.feed(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+func (c *chatT) screen() string { return plain(strings.Join(c.printed, "\n")) }
+
+func (c *chatT) want(sub string) {
+	c.t.Helper()
+	if !strings.Contains(c.screen(), sub) {
+		c.t.Fatalf("not on screen: %q\n%s", sub, c.screen())
 	}
 }
 
-func (s *shellT) view() string { return s.m.View() }
-
-func (s *shellT) wantView(sub string) {
-	s.t.Helper()
-	if !strings.Contains(s.view(), sub) {
-		s.t.Fatalf("view does not contain %q:\n%s", sub, s.view())
+func (c *chatT) wantNot(sub string) {
+	c.t.Helper()
+	if strings.Contains(c.screen(), sub) {
+		c.t.Fatalf("on screen: %q\n%s", sub, c.screen())
 	}
 }
 
-func (s *shellT) wantNoView(sub string) {
-	s.t.Helper()
-	if strings.Contains(s.view(), sub) {
-		s.t.Fatalf("view contains %q:\n%s", sub, s.view())
+func (c *chatT) wantLast(line string) {
+	c.t.Helper()
+	if len(c.printed) == 0 || plain(c.printed[len(c.printed)-1]) != line {
+		c.t.Fatalf("last line is not %q:\n%s", line, c.screen())
 	}
 }
 
-func TestShell(t *testing.T) {
+func TestChat(t *testing.T) {
 	w := newWorld(t)
 	alice, bob := w.ready(t, "alice"), w.ready(t, "bob")
 	w.ready(t, "carol")
-	s := newShell(t, alice)
+	c := newChatT(t, alice, "bob")
 
-	t.Run("an empty shell says how to start", func(t *testing.T) {
-		s.t = t
-		s.wantView("No conversations yet. Write to someone:  @user hello")
-	})
-
-	t.Run("outside a chat nothing is sent by accident", func(t *testing.T) {
-		s.t = t
-		s.line("hello world")
-		s.wantView("You're not in a chat")
-		if len(s.m.sendCh) != 0 {
-			t.Fatal("something was queued for sending")
+	t.Run("an empty chat is a prompt and a psst", func(t *testing.T) {
+		c.t = t
+		if want := []string{FgBrightBlk + "Psst... just you and @bob in here." + Reset}; !reflect.DeepEqual(c.printed, want) {
+			t.Fatalf("a chat without messages printed %q", c.printed)
 		}
-		s.line("/help")
-		s.wantView("/verify [@user]")
-		s.line("/clear")
-		s.wantNoView("/verify [@user]")
+		if got := c.m.View(); !strings.HasPrefix(got, "(alice)@bob> ") || strings.Contains(got, "\n") {
+			t.Fatalf("view = %q", got)
+		}
 	})
 
-	t.Run("sending is immediate on screen and never blocks the UI", func(t *testing.T) {
-		s.t = t
-		s.line("/chat @bob")
-		s.wantView("(alice) -> @bob>")
-		s.wantView("@bob · no messages yet")
-		s.line("hello bob")
-		s.wantView("hello bob")
-		s.wantView("[sending…]") // shown before any network I/O happened
-		s.deliver()
-		s.wantNoView("[sending…]")
-		s.wantView("hello bob")
-		s.wantView("not verified")
+	t.Run("what is typed goes out and stays where it was typed", func(t *testing.T) {
+		c.t = t
+		c.line("hello bob")
+		c.wantLast("(alice)@bob> hello bob") // before any network I/O happened
+		c.deliver()
 		expectTexts(t, bob.pull("alice"), "hello bob")
+		c.feed(tickMsg{})
+		if n := strings.Count(c.screen(), "hello bob"); n != 1 {
+			t.Fatalf("the line is on screen %d times:\n%s", n, c.screen())
+		}
+		if got := bob.app().v.GetMessages("alice"); len(got) != 1 || got[0].IsSystem {
+			t.Fatalf("a first hello came with a notice: %+v", got)
+		}
 	})
 
-	t.Run("in a chat only slash lines are commands", func(t *testing.T) {
-		s.t = t
-		for _, text := range []string{"exit", "x", "chat later?", "dm me maybe", "clear"} {
-			s.line(text)
+	t.Run("what they write is printed", func(t *testing.T) {
+		c.t = t
+		bob.mustSend("alice", "hi alice")
+		if _, err := c.m.a.pull(0); err != nil {
+			t.Fatal(err)
 		}
-		s.line("//slash at the start")
-		s.deliver()
-		expectTexts(t, bob.pull("alice"), "exit", "x", "chat later?", "dm me maybe", "clear", "/slash at the start")
-		s.line("/nosuchcommand")
-		s.wantView("unknown command: /nosuchcommand")
-		if len(s.m.sendCh) != 0 {
+		c.run(c.feed(pollMsg{}))
+		c.wantLast("@bob  hi alice")
+		if strings.Contains(c.screen(), "system") || strings.Contains(c.screen(), "verified") {
+			t.Fatalf("the chat talks about more than the chat:\n%s", c.screen())
+		}
+	})
+
+	t.Run("only slash lines are commands, and exit leaves", func(t *testing.T) {
+		c.t = t
+		for _, text := range []string{"x", "chat later?", "dm me maybe", "clear", "exit strategy?"} {
+			if c.line(text) {
+				t.Fatalf("%q ended the chat", text)
+			}
+		}
+		c.line("//slash at the start")
+		c.deliver()
+		expectTexts(t, bob.pull("alice"), "x", "chat later?", "dm me maybe", "clear", "exit strategy?", "/slash at the start")
+		c.line("/nosuchcommand")
+		c.want("unknown command: /nosuchcommand")
+		if len(c.ch) != 0 {
 			t.Fatal("an unknown command was sent as a message")
 		}
+		c.line("/help")
+		c.want("  /verify    - It matched? Then it's really them.")
+		c.want("  /help      - Show this excellent help message again.")
+		c.want("  exit       - Later!") // a chat that is not inside itter
 	})
 
-	t.Run("a message that cannot be sent comes back into the input", func(t *testing.T) {
-		s.t = t
-		s.line("/dm @nosuchuser are you there?")
-		s.deliver()
-		s.wantView("Not sent: There's no itter user @nosuchuser")
-		if s.m.ti.Value() != "are you there?" {
-			t.Fatalf("input is %q, want the text back", s.m.ti.Value())
+	t.Run("a message that cannot be sent says so", func(t *testing.T) {
+		n := newChatT(t, alice, "nosuchuser")
+		n.line("are you there?")
+		n.deliver()
+		n.want("Not sent: There's no itter user @nosuchuser")
+		if len(n.m.echo) != 0 || n.m.sending != 0 {
+			t.Fatalf("still waiting for it: %q, %d", n.m.echo, n.m.sending)
 		}
-		s.m.ti.SetValue("")
 	})
 
-	t.Run("offline sends are queued and say so", func(t *testing.T) {
-		s.t = t
-		a := s.m.a
+	t.Run("offline, messages wait, and that is said once", func(t *testing.T) {
+		c.t = t
+		a := c.m.a
 		a.rc.HC.Transport = &flaky{match: isSend}
-		s.line("sent while offline")
-		s.deliver()
+		c.line("sent while offline")
+		c.line("this one too")
+		c.deliver()
 		a.rc.HC.Transport = nil
-		s.wantView("sent while offline")
-		s.wantView("[queued]")
-		s.wantView("Queued, will be sent automatically")
-		if err := s.m.a.flush(); err != nil {
+		if n := strings.Count(c.screen(), "waits and goes out by itself"); n != 1 {
+			t.Fatalf("said %d times:\n%s", n, c.screen())
+		}
+		if err := a.flush(); err != nil {
 			t.Fatal(err)
 		}
-		s.feed(pollMsg{})
-		s.wantNoView("[queued]")
-		expectTexts(t, bob.pull("alice"), "sent while offline")
+		c.feed(pollMsg{})
+		c.wantLast("Back online.")
+		expectTexts(t, bob.pull("alice"), "sent while offline", "this one too")
 	})
 
-	t.Run("safety numbers and verification from inside the chat", func(t *testing.T) {
-		s.t = t
-		s.line("/sn")
-		s.wantView("Safety number with @bob (NOT verified)")
-		s.line("/verify")
-		s.wantView("@bob marked as verified")
-		s.wantView("@bob · " + FgGreen + "verified")
-		s.line("/unverify @bob")
-		s.wantView("not verified — /sn")
-		s.line("/contacts")
-		s.wantView("@bob")
+	t.Run("connection problems are mentioned once, not kept on screen", func(t *testing.T) {
+		c.t = t
+		before := len(c.printed)
+		down := errors.New("dial tcp: connection refused")
+		c.feed(pollMsg{err: down})
+		c.feed(pollMsg{err: down})
+		c.feed(pollMsg{err: &relay.HTTPError{Status: 401, Body: api.ErrUnknownIdentity}})
+		c.feed(pollMsg{err: &relay.HTTPError{Status: 401, Body: api.ErrUnknownIdentity}})
+		c.feed(pollMsg{})
+		c.feed(pollMsg{})
+		got := plain(strings.Join(c.printed[before:], "\n"))
+		for _, want := range []string{"Can't reach the DM relay (dial tcp: connection refused)", "relay no longer knows this device", "Back online."} {
+			if strings.Count(got, want) != 1 {
+				t.Fatalf("%q is not there exactly once:\n%s", want, got)
+			}
+		}
 	})
 
-	t.Run("messages in other chats are announced", func(t *testing.T) {
-		s.t = t
-		s.line("/chat @carol")
+	t.Run("safety numbers and verification, when asked", func(t *testing.T) {
+		c.t = t
+		c.line("/sn")
+		c.want("Your safety number with @bob:")
+		c.want("Same on @bob's screen? Then it's really them: /verify @bob")
+		c.line("/verify")
+		c.wantLast("Verified. It's really @bob.") // the answer itself is not dimmed
+		if info, _ := alice.app().v.ContactInfo("bob"); !info.Verified {
+			t.Fatal("not verified")
+		}
+		c.line("/sn")
+		c.want("Your safety number with @bob (verified: it's really them):")
+		c.line("/unverify @bob")
+		c.want("Okay, @bob is no longer verified.")
+	})
+
+	t.Run("what others write stays out of this chat; dm shows it", func(t *testing.T) {
+		k := newChatT(t, alice, "carol")
 		bob.mustSend("alice", "psst")
-		if _, err := s.m.a.pull(0); err != nil {
+		if _, err := k.m.a.pull(0); err != nil {
 			t.Fatal(err)
 		}
-		s.feed(pollMsg{})
-		s.wantView("New: @bob (1)")
-		s.wantNoView("psst")
-		s.line("/chat bob")
-		s.wantView("psst")
-		s.wantNoView("New: @bob")
-	})
+		k.feed(pollMsg{})
+		k.wantNot("psst")
+		if n := k.m.a.unreadCount(); n != 1 {
+			t.Fatalf("%d unread, want 1", n)
+		}
 
-	t.Run("outside a chat, @user writes to someone or opens their chat", func(t *testing.T) {
-		s.t = t
-		s.line("/chat all")
-		s.line("@bob quick one from the overview")
-		s.wantView("(alice) itter>") // still in the overview
-		s.deliver()
-		s.wantView("→ @bob")
-		expectTexts(t, bob.pull("alice"), "quick one from the overview")
-		s.line("@BOB")
-		s.wantView("(alice) -> @bob>")
-		s.line("@carol is mentioned, not addressed") // in a chat this is just text
-		s.deliver()
-		expectTexts(t, bob.pull("alice"), "@carol is mentioned, not addressed")
-	})
-
-	t.Run("Tab completes commands and names", func(t *testing.T) {
-		s.t = t
-		s.keys("/ch")
-		s.feed(tea.KeyMsg{Type: tea.KeyTab})
-		s.keys("@b")
-		s.feed(tea.KeyMsg{Type: tea.KeyTab})
-		if got := s.m.ti.Value(); got != "/chat @bob" {
-			t.Fatalf("completed to %q, want %q", got, "/chat @bob")
-		}
-		s.feed(tea.KeyMsg{Type: tea.KeyEnter})
-		s.wantView("(alice) -> @bob>")
-		s.feed(tea.KeyMsg{Type: tea.KeyTab}) // nothing typed: nothing to complete
-		if got := s.m.ti.Value(); got != "" {
-			t.Fatalf("Tab on an empty line produced %q", got)
-		}
-		s.keys("hello /ch") // ordinary text is left alone
-		s.feed(tea.KeyMsg{Type: tea.KeyTab})
-		if got := s.m.ti.Value(); got != "hello /ch" {
-			t.Fatalf("Tab changed ordinary text to %q", got)
-		}
-		s.m.ti.SetValue("")
-	})
-
-	t.Run("arrow keys scroll; the mouse is left to the terminal", func(t *testing.T) {
-		s.t = t
-		s.feed(tea.KeyMsg{Type: tea.KeyUp})
-		s.feed(tea.KeyMsg{Type: tea.KeyUp})
-		s.feed(tea.KeyMsg{Type: tea.KeyDown})
-		if s.m.scroll != 1 {
-			t.Fatalf("scroll = %d, want 1", s.m.scroll)
-		}
-		s.feed(tea.KeyMsg{Type: tea.KeyDown})
-		s.feed(tea.KeyMsg{Type: tea.KeyDown})
-		if s.m.scroll != 0 {
-			t.Fatalf("scroll = %d, want 0", s.m.scroll)
-		}
-	})
-
-	t.Run("unread survives closing the shell; read is read everywhere", func(t *testing.T) {
-		s.t = t
-		s.line("/chat @carol")
-		bob.mustSend("alice", "while you were elsewhere")
-		if _, err := alice.app().pull(0); err != nil { // another process fetches it (itter dm, say)
-			t.Fatal(err)
-		}
-		s.feed(tickMsg{})
-		s.wantView("New: @bob (1)")
-		// The shell is closed without looking; a one-shot read shows exactly that message.
 		alice.use()
-		out, err := capture(func() error { return cmdRead(nil) })
-		if err != nil || !strings.Contains(out, "while you were elsewhere") || strings.Contains(out, "quick one from the overview") {
-			t.Fatalf("itter read: %q, %v", out, err)
+		var out bytes.Buffer
+		h := &dmHub{out: &out}
+		h.news(alice.app())
+		if got := plain(out.String()); got != "@bob  psst\r\n" {
+			t.Fatalf("dm printed %q", got)
 		}
-		if out, _ = capture(func() error { return cmdRead(nil) }); !strings.Contains(out, "No new messages") {
-			t.Fatalf("second itter read: %q", out)
+		out.Reset()
+		h.news(alice.app())
+		if got := plain(out.String()); got != "Nothing new. All quiet on the DM front.\r\n" {
+			t.Fatalf("the second dm printed %q", got)
 		}
-		s.feed(tickMsg{}) // the open shell learns that it was read elsewhere
-		s.wantNoView("New: @bob")
-		s.line("/chat @bob")
-		s.wantView("while you were elsewhere")
+		if n := alice.app().unreadCount(); n != 0 {
+			t.Fatalf("%d still unread", n)
+		}
 	})
 
-	t.Run("connection problems are visible", func(t *testing.T) {
-		s.t = t
-		s.feed(pollMsg{err: errors.New("dial tcp: connection refused")})
-		s.wantView("Offline: Can't reach the DM relay (dial tcp: connection refused). Is the internet there? Retrying")
-		s.feed(pollMsg{err: &relay.HTTPError{Status: 401, Body: api.ErrUnknownIdentity}})
-		s.wantView("relay no longer knows this device")
-		s.wantNoView("Retrying")
-		s.feed(pollMsg{})
-		s.wantNoView("Offline:")
-		s.wantNoView("no longer knows this device")
+	t.Run("a chat opens with how the conversation stands", func(t *testing.T) {
+		n := newChatT(t, alice, "bob")
+		got := n.screen()
+		for _, want := range []string{"(alice)@bob> this one too", "@bob  psst"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("no %q in:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "hello bob") {
+			t.Fatalf("the whole history was printed:\n%s", got)
+		}
+		if len(n.printed) > historyShown {
+			t.Fatalf("%d lines of history", len(n.printed))
+		}
+	})
+
+	t.Run("another itter process shows up in the open chat", func(t *testing.T) {
+		c.t = t
+		alice.mustSend("bob", "from another terminal") // a second process, same vault
+		c.feed(tickMsg{})
+		c.wantLast("(alice)@bob> from another terminal")
 	})
 
 	t.Run("hostile text cannot escape onto the terminal", func(t *testing.T) {
-		s.t = t
-		a := s.m.a
+		c.t = t
+		a := c.m.a
 		_ = a.v.Update(func() error {
 			a.v.AddMessage("bob", vault.ChatMsg{ID: "x", Status: vault.StatusSent, TS: time.Now().Unix(), Text: "boo\x1b]52;c;ZXZpbA==\x07\x1b[2J"})
 			return nil
 		})
-		s.wantView("boo]52;c;ZXZpbA==[2J")
-		s.wantNoView("\x1b]52")
-		s.wantNoView("\x1b[2J")
-	})
-
-	t.Run("another itter process shows up in the open shell", func(t *testing.T) {
-		s.t = t
-		alice.mustSend("bob", "from another terminal") // a second process, same vault
-		s.feed(tickMsg{})
-		s.wantView("from another terminal")
-	})
-
-	t.Run("exit quits", func(t *testing.T) {
-		s.t = t
-		s.m.ti.SetValue("/exit")
-		cmd := s.feed(tea.KeyMsg{Type: tea.KeyEnter})
-		if cmd == nil {
-			t.Fatal("no quit command")
-		}
-		if _, ok := cmd().(tea.QuitMsg); !ok {
-			t.Fatal("expected tea.Quit")
+		c.feed(tickMsg{})
+		last := c.printed[len(c.printed)-1]
+		if plain(last) != "@bob  boo]52;c;ZXZpbA==[2J" || strings.Contains(last, "\x1b]52") || strings.Contains(last, "\x1b[2J") {
+			t.Fatalf("printed %q", last)
 		}
 	})
+
+	t.Run("Ctrl-C drops a line that is being typed, and leaves on an empty one", func(t *testing.T) {
+		c.t = t
+		c.m.ti.SetValue("not this")
+		if c.run(c.feed(tea.KeyMsg{Type: tea.KeyCtrlC})) || c.m.ti.Value() != "" {
+			t.Fatalf("Ctrl-C on a typed line: left, or kept %q", c.m.ti.Value())
+		}
+		c.wantNot("not this")
+		if !c.run(c.feed(tea.KeyMsg{Type: tea.KeyCtrlC})) {
+			t.Fatal("Ctrl-C on an empty line did not leave")
+		}
+		c.wantLast("(alice)@bob> exit")
+	})
+
+	t.Run("exit leaves, and is not sent", func(t *testing.T) {
+		n := newChatT(t, alice, "bob")
+		if !n.line("exit") {
+			t.Fatal("exit did not end the chat")
+		}
+		n.wantLast("(alice)@bob> exit")
+		if len(n.ch) != 0 {
+			t.Fatal("exit was sent as a message")
+		}
+	})
+
+	t.Run("leaving waits for what is on its way", func(t *testing.T) {
+		n := newChatT(t, alice, "bob")
+		n.line("last words")
+		if n.line("exit") {
+			t.Fatal("left while a message was on its way")
+		}
+		if !n.m.leaving {
+			t.Fatal("not leaving")
+		}
+		if !n.deliver() {
+			t.Fatal("did not leave once the message was out")
+		}
+		bob.pull("alice")
+		msgs := bob.app().v.GetMessages("alice")
+		if msgs[len(msgs)-1].Text != "last words" {
+			t.Fatalf("bob's last message is %q", msgs[len(msgs)-1].Text)
+		}
+	})
+}
+
+func TestChatLines(t *testing.T) {
+	in := vault.ChatMsg{Status: vault.StatusSent, Text: "one two three four five six seven eight nine ten"}
+	got := chatLines("alice", "bob", in, 30)
+	want := []string{"@bob  one two three four five", "      six seven eight nine", "      ten"}
+	for i := range got {
+		got[i] = plain(got[i])
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("incoming:\n%q\nwant\n%q", got, want)
+	}
+	out := vault.ChatMsg{IsOut: true, Status: vault.StatusQueued, Text: "hi"}
+	if got := plain(strings.Join(chatLines("alice", "bob", out, 80), "|")); got != "(alice)@bob> hi [not out yet]" {
+		t.Fatalf("outgoing, waiting: %q", got)
+	}
+	out.Status = vault.StatusFailed
+	if got := plain(strings.Join(chatLines("alice", "bob", out, 80), "|")); got != "(alice)@bob> hi [not delivered]" {
+		t.Fatalf("outgoing, failed: %q", got)
+	}
+	notice := vault.ChatMsg{IsSystem: true, Text: "@bob added a device (2 now). Same safety number."}
+	if got := strings.Join(chatLines("alice", "bob", notice, 80), "|"); got != FgBrightBlk+notice.Text+Reset {
+		t.Fatalf("notice, dim: %q", got)
+	}
+	// The alarm: what it is in red, the rest as it is (not dimmed).
+	alarm := vault.ChatMsg{IsSystem: true, Text: "IDENTITY CHANGED: @bob has a new identity, not the one you verified."}
+	got = chatLines("alice", "bob", alarm, 40)
+	if !strings.HasPrefix(got[0], FgRed+"IDENTITY CHANGED:"+Reset+" ") || strings.Contains(strings.Join(got[1:], ""), "\x1b") {
+		t.Fatalf("the identity alarm: %q", got)
+	}
+	number := vault.ChatMsg{IsSystem: true, Text: "64886 59598 90635 67516 63378 54725"}
+	if got := chatLines("alice", "bob", number, 80); len(got) != 1 || got[0] != number.Text {
+		t.Fatalf("a safety number is dimmed: %q", got)
+	}
+	// #channels and @users as in eets; @you in yellow. Not in what went out.
+	hi := vault.ChatMsg{Status: vault.StatusSent, Text: "@alice see #vim, ask @mira (or not#this)"}
+	want = []string{FgCyan + "@bob" + Reset + "  " + FgBrightYellow + "@alice" + Reset + " see " + FgMagenta + "#vim" + Reset +
+		", ask " + FgCyan + "@mira" + Reset + " (or not#this)"}
+	if got := chatLines("alice", "bob", hi, 80); !reflect.DeepEqual(got, want) {
+		t.Fatalf("colours:\n%q\nwant\n%q", got, want)
+	}
+	hi.IsOut = true
+	if got := chatLines("alice", "bob", hi, 80); len(got) != 1 || got[0] != "(alice)@bob> "+hi.Text {
+		t.Fatalf("what went out is coloured: %q", got)
+	}
+}
+
+// A stalled post-quantum ratchet is said once, in red, when the chat opens
+// or when it happens; and again if it stalls again after a reset.
+func TestChatStall(t *testing.T) {
+	w := newWorld(t)
+	alice := w.ready(t, "alice")
+	w.ready(t, "bob")
+	stalled := "ML-KEM: no new keys from @bob"
+	c := newChatT(t, alice, "bob")
+	c.m.contact = func(string) (vault.ContactInfo, bool) { return vault.ContactInfo{Stalled: stalled}, true }
+	c.feed(tickMsg{})
+	c.feed(tickMsg{})
+	if n := strings.Count(c.screen(), "Stuck:"); n != 1 {
+		t.Fatalf("said %d times:\n%s", n, c.screen())
+	}
+	for _, l := range c.printed {
+		if strings.Contains(plain(l), "Stuck:") && !strings.HasPrefix(l, FgRed+"Stuck:"+Reset) {
+			t.Fatalf("not red: %q", l)
+		}
+	}
+	c.want("/reset @bob starts") // "fresh." wraps
+	stalled = ""
+	c.feed(tickMsg{})
+	stalled = "FrodoKEM: no new keys from @bob"
+	c.feed(tickMsg{})
+	if n := strings.Count(c.screen(), "Stuck:"); n != 2 {
+		t.Fatalf("a second stall: said %d times in all:\n%s", n, c.screen())
+	}
+
+	// A chat that opens on a stalled ratchet says so right after its history.
+	n := newChat(alice.app(), "bob", make(chan sendReq, 1), 100)
+	n.contact = func(string) (vault.ContactInfo, bool) { return vault.ContactInfo{Stalled: "ML-KEM"}, true }
+	h := n.history()
+	if !strings.Contains(plain(strings.Join(h, " ")), "Stuck: the post-quantum ratchet with @bob (ML-KEM).") {
+		t.Fatalf("history: %q", h)
+	}
+}
+
+func TestOutside(t *testing.T) {
+	for in, want := range map[string]string{
+		"Compare it, then: /accept @bob":         "Compare it, then: itter accept @bob",
+		"the new safety number (/sn @bob), then": "the new safety number (itter sn @bob), then",
+		"/reset @bob and ask them":               "itter reset @bob and ask them",
+		"see itter.sh/install and/or /tmp":       "see itter.sh/install and/or /tmp",
+	} {
+		if got := outside(in); got != want {
+			t.Errorf("outside(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Before a first hello, dm says whether there is anyone to say it to.
+func TestChatWithNobody(t *testing.T) {
+	w := newWorld(t)
+	alice := w.ready(t, "alice")
+	w.account(t, "dave") // on itter, never typed dm
+	alice.use()
+	var out bytes.Buffer
+	h := &dmHub{out: &out}
+	a := alice.app()
+	for target, want := range map[string]string{
+		"ghost":  "There's no itter user @ghost. Are you making stuff up?",
+		"@dave":  "@dave doesn't do DMs yet. Tell them: itter.sh/install, then dm.",
+		"alice":  "You can't DM yourself.",
+		"no way": "isn't an itter username",
+	} {
+		if err := h.chat(a, target); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("dm %s: %v, want %q", target, err, want)
+		}
+	}
+	if out.Len() != 0 {
+		t.Fatalf("something was printed: %q", out.String())
+	}
+	h.news(a)
+	if got := plain(out.String()); got != "Just...silence. Say hi to someone: dm @user\r\n" {
+		t.Fatalf("dm printed %q", got)
+	}
 }
 
 // The background loop must notice an outage, say so, and deliver what was
