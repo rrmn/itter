@@ -71,6 +71,7 @@ class ItterShell(asyncssh.SSHServerSession):
         self._sidebar_enabled: bool = False
         self._sidebar_scroll_offset: int = 0
         self._sidebar_full_user_list: List[str] = []
+        self._sidebar_full_user_names: List[str] = []  # the same, just the names
 
         try:
             with open(config.BANNER_FILE, "r") as f:

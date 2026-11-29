@@ -16,6 +16,8 @@ from itter.core.utils import (
     FG_RED,
 )
 
+from itter.ssh.commands.misc import DM_MARKER
+
 if TYPE_CHECKING:
     from itter.ssh.shell import ItterShell
 
@@ -308,6 +310,8 @@ async def refresh_watch_display(shell: "ItterShell", timeline_page_to_fetch: int
         shell._clear_screen()
         shell._write_to_channel(screen_output, newline=True)
         shell._redraw_prompt_and_buffer()
+        if shell._chan:
+            shell._chan.write(_souls_markers(shell))
 
     except Exception as e:
         error_message = f"{FG_RED}Timeline Refresh Error:{RESET} {e}"
@@ -321,6 +325,7 @@ async def _update_sidebar_full_user_list(shell: "ItterShell"):
     """Fetches and formats the list of users for the sidebar."""
     if not shell.username or not shell._active_sessions:
         shell._sidebar_full_user_list = []
+        shell._sidebar_full_user_names = []
         return
 
     online_usernames = sorted(
@@ -356,6 +361,26 @@ async def _update_sidebar_full_user_list(shell: "ItterShell"):
         )
         formatted_list.append(truncated_user_str)
     shell._sidebar_full_user_list = formatted_list
+    shell._sidebar_full_user_names = sorted_online_users
+
+
+def _souls_markers(shell: "ItterShell") -> str:
+    """Where the names in the sidebar are, for the itter program: it puts the
+    number of new DMs from each person next to their name. itter never knows
+    about DMs, so the program draws that, not itter. One marker per name, then
+    one for the sidebar (row and column count from 1)."""
+    if not getattr(shell, "via_program", False) or not shell._sidebar_enabled:
+        return ""
+    timeline_w = shell._term_width - config.SIDEBAR_WIDTH - 3  # " | "
+    if timeline_w < 20:  # too narrow: the screen wraps, nothing is where it seems
+        return ""
+    rows = max(1, shell._term_height - 5)  # 3 lines on top, the status line, the prompt
+    top = 4
+    start = shell._sidebar_scroll_offset
+    names = shell._sidebar_full_user_names[start : start + rows]
+    marks = [DM_MARKER.format(f"soul;{top + i};{name}") for i, name in enumerate(names)]
+    marks.append(DM_MARKER.format(f"souls;{timeline_w + 4};{config.SIDEBAR_WIDTH};{top};{rows}"))
+    return "".join(marks)
 
 
 def _get_timeline_body_lines_for_watch(

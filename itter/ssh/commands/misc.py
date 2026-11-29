@@ -19,7 +19,7 @@ def display_welcome_banner(shell: "ItterShell"):
 
 def show_help(shell: "ItterShell"):
     dm_help = (
-        "Open your DMs, or a chat with a user."
+        "Your new DMs, or write to a user."
         if getattr(shell, "via_program", False)
         else "Open your DMs (needs the itter client)."
     )
@@ -80,13 +80,16 @@ async def handle_clear(shell: "ItterShell"):
         shell._prompt()
 
 
-# The itter program finds this in what itter sends, and opens the DMs. It is
-# an OSC sequence no terminal acts on, so nothing shows if it ever reaches one.
+# The itter program finds this in what itter sends, and has the terminal for
+# the DMs from there: the new ones, or the chat with a user, on the lines that
+# follow. What itter sends after it, the program shows when that is over. It
+# is an OSC sequence no terminal acts on, so nothing shows if it ever reaches
+# one.
 DM_MARKER = "\x1b]7777;itter-client;{}\x07"
 
 
 async def handle_dm(shell: "ItterShell", raw_text: str):
-    """Opens the DMs in the itter program; with plain ssh, says how to get it."""
+    """Hands the DMs to the itter program; with plain ssh, says how to get it."""
     words = raw_text.split()
     target = words[0].lstrip("@") if words else ""
     if not re.fullmatch(r"[a-zA-Z0-9_]{3,20}", target):
@@ -94,6 +97,14 @@ async def handle_dm(shell: "ItterShell", raw_text: str):
     if getattr(shell, "via_program", False):
         if shell._chan:
             shell._chan.write(DM_MARKER.format("dm;@" + target if target else "dm"))
+        if target and shell._is_watching_timeline:
+            # A chat prints over the watch screen: draw it again, for when it
+            # is over. (The new DMs, like help, stay until the next refresh.)
+            from . import timeline as timeline_cmd
+
+            await timeline_cmd.refresh_watch_display(
+                shell, timeline_page_to_fetch=shell._current_timeline_page
+            )
         return
     shell._write_to_channel(
         "\r\nDMs are end-to-end encrypted, so they don't work in plain ssh: they need\r\n"
