@@ -383,6 +383,10 @@ func TestSetupFindsTheKeyByItself(t *testing.T) {
 func TestFirstRun(t *testing.T) {
 	w := newWorld(t)
 	asked(t)
+	// No guess from the login name of whoever runs the tests.
+	t.Setenv("ITTER_USER", "")
+	t.Setenv("USER", "")
+	t.Setenv("LOGNAME", "")
 	run := func(u *user, typed string) (string, error) {
 		u.use()
 		return capture(func() error { return firstRun(strings.NewReader(typed), os.Stdout) })

@@ -145,8 +145,8 @@ func firstRun(in io.Reader, out io.Writer) error {
 	if vault.Exists(configDir()) {
 		return setUpDMs(p, out, "")
 	}
-	name, known := currentAccount()
-	if !known {
+	name, _ := currentAccount()
+	if name == "" {
 		n, err := p.line("Your itter username", guessUsername())
 		if err != nil {
 			return err

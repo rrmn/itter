@@ -710,22 +710,28 @@ func (v *view) run(done <-chan struct{}, resized <-chan os.Signal) error {
 
 // --- the command ---
 
-// currentAccount is the itter username this device uses, "" if it does not
-// know one yet. remembered is true if the program logged in with it before.
+// currentAccount is the itter username this run is for: the one -u names,
+// else the one this device uses, "" if it does not know one yet. remembered
+// is true if the program logged in with it before (or has its DMs).
 func currentAccount() (name string, remembered bool) {
-	dir := configDir()
-	if b, err := os.ReadFile(filepath.Join(dir, accountFile)); err == nil {
-		if n := strings.TrimSpace(string(b)); api.ValidUsername(n) {
-			return n, true
+	name = accountIn(configDir())
+	if account != "" && !strings.EqualFold(name, account) {
+		return account, false
+	}
+	return name, name != ""
+}
+
+// accountIn is the account whose place dir is: the one remembered there,
+// else the one with DMs there. "" if none.
+func accountIn(dir string) string {
+	for _, f := range []string{filepath.Join(dir, accountFile), vault.UsernamePath(dir)} {
+		if b, err := os.ReadFile(f); err == nil {
+			if n := strings.TrimSpace(string(b)); api.ValidUsername(n) {
+				return n
+			}
 		}
 	}
-	// DMs set up on this device: their account.
-	if b, err := os.ReadFile(vault.UsernamePath(dir)); err == nil {
-		if n := strings.TrimSpace(string(b)); api.ValidUsername(n) {
-			return n, true
-		}
-	}
-	return "", false
+	return ""
 }
 
 func rememberAccount(name string) {
@@ -775,14 +781,13 @@ func cmdItter() error {
 func loginOrSignUp(t *relay.Tunnel, name string, keys *accountKeys, p *prompter, mayCreate bool) (*ssh.Client, error) {
 	ctx := context.Background()
 	signers := keys.all()
-	auth := ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return signers, nil })
-	cli, err := t.Login(ctx, name, clientVersion(), auth)
+	cli, err := login(ctx, t, name, signers)
 	var ae *relay.AuthError
 	if err == nil || !errors.As(err, &ae) {
 		return cli, explainLogin(err)
 	}
 	if !mayCreate {
-		return nil, userErrf("itter didn't let @%s in with your SSH key. New key? Add it from a device that still gets in: settings key add <name> <public key>", name)
+		return nil, userErrf("itter didn't let @%s in with your SSH key. New key? Add it from a device that still gets in: settings key add <name> <public key>. Another account? itter -u <user>", name)
 	}
 	fmt.Printf("\nHm, itter doesn't know @%s with this SSH key.\n", name)
 	fmt.Printf("Is @%s yours? Then add this key to it in itter: settings key add <name> <public key>\n", name)
@@ -805,12 +810,28 @@ func loginOrSignUp(t *relay.Tunnel, name string, keys *accountKeys, p *prompter,
 		}
 	}
 	reg.Close()
-	cli, err = t.Login(ctx, name, clientVersion(), auth)
+	cli, err = login(ctx, t, name, signers)
 	if err != nil {
 		return nil, userErrf("Couldn't create @%s (%v). The name may be taken, or we screwed up somehow. Try another one?", name, err)
 	}
 	fmt.Printf("Welcome to itter, @%s! Have fun & see you on the other side!\n", name)
 	return cli, nil
+}
+
+// login logs in to itter as name. itter lets a name it doesn't know in
+// without asking for a key, and then has no session for it: that is no
+// login either.
+func login(ctx context.Context, t *relay.Tunnel, name string, signers []ssh.Signer) (*ssh.Client, error) {
+	asked := false
+	cli, err := t.Login(ctx, name, clientVersion(), ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+		asked = true
+		return signers, nil
+	}))
+	if err == nil && !asked {
+		cli.Close()
+		return nil, &relay.AuthError{User: name}
+	}
+	return cli, err
 }
 
 func explainLogin(err error) error {

@@ -138,9 +138,9 @@ func explain(err error) string {
 		// The client already tried once more with a new session.
 		return "The relay keeps forgetting this device (it may be restarting). Try again in a minute."
 	case he.Status == http.StatusUnauthorized && he.Body == api.ErrUnknownIdentity && linkedDevice.Load():
-		return "The relay no longer knows this device: it was unlinked (or the account started over). To add it again: `itter burn` here, then run `itter`."
+		return fmt.Sprintf("The relay no longer knows this device: it was unlinked (or the account started over). To add it again: `%[1]s burn` here, then run `%[1]s`.", itterCmd())
 	case he.Status == http.StatusUnauthorized && he.Body == api.ErrUnknownIdentity:
-		return "The relay no longer knows this device: its identity was released or replaced. To use it again: `itter burn`, then run `itter`."
+		return fmt.Sprintf("The relay no longer knows this device: its identity was released or replaced. To use it again: `%[1]s burn`, then run `%[1]s`.", itterCmd())
 	case he.Status == http.StatusUnauthorized:
 		return "The relay didn't believe that came from this device. Try again?"
 	case he.Status == http.StatusTooManyRequests && he.Body == api.ErrInboxFull:
@@ -437,7 +437,7 @@ func (a *app) prepare(target string, refresh bool) (string, error) {
 		return "", userErrf("Whoa: the relay sent a broken directory entry for @%s (%v). Not sending.", target, err)
 	}
 	if self && !pqc.IdentityEqual(d.identity, a.v.AccountIdentity()) {
-		return "", userErrf("Whoa: the relay lists a different identity for your own account. Check `itter status`.")
+		return "", userErrf("Whoa: the relay lists a different identity for your own account. Check `%s status`.", itterCmd())
 	}
 
 	// Handshakes are slow (a hash-based signature each): outside the lock.

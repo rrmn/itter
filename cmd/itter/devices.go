@@ -60,9 +60,9 @@ func linkDevice(dir string, rc *relay.Client, username string) error {
 		me, _ := v.Me()
 		switch reg, keys := v.SetupState(); {
 		case !v.IsLinked():
-			return userErrf("This device is already the first device of @%s. To link it to an account instead: `itter burn` first.", me)
+			return userErrf("This device is already the first device of @%s. To link it to an account instead: `%s burn` first.", me, itterCmd())
 		case !strings.EqualFold(me, username):
-			return userErrf("This device is being linked to @%s. To switch accounts: `itter burn` first.", me)
+			return userErrf("This device is being linked to @%s. To switch accounts: `%s burn` first.", me, itterCmd())
 		case reg && keys:
 			fmt.Printf("Already linked as @%s. Nothing to do.\n", me)
 			return nil
@@ -145,7 +145,7 @@ func (a *app) requestLink(username string, keys *accountKeys) error {
 			return userErrf("there is no itter user @%s", username)
 		case http.StatusGone:
 			_ = v.Burn()
-			return userErrf("@%s has no DM identity yet, so there is nothing to link to. Run `itter` here instead: this device becomes the first one", username)
+			return userErrf("@%s has no DM identity yet, so there is nothing to link to. Run `%s` here instead: this device becomes the first one", username, itterCmd())
 		case http.StatusForbidden:
 			return userErrf("none of your SSH keys belongs to @%s on itter (RSA keys do not count). Looked in: %s. If the right key is somewhere else: ITTER_KEY=/path/to/key", username, strings.Join(keys.looked, ", "))
 		}
@@ -245,7 +245,7 @@ func (a *app) approve(secret []byte) (string, error) {
 			keys = append(keys, cur.Keys...)
 		}
 		if len(keys) >= pqc.MaxLinkedDevices {
-			return userErrf("@%s already has %d devices, the most an account can have. `itter unlink` one first", me, len(keys)+1)
+			return userErrf("@%s already has %d devices, the most an account can have. `%s unlink` one first", me, len(keys)+1, itterCmd())
 		}
 		l, err := pqc.SignDeviceList(id, me, cur.Version()+1, append(keys, info.DeviceKey))
 		if err != nil {
@@ -311,7 +311,7 @@ func (a *app) deviceLines() ([]string, error) {
 func (a *app) unlink(prefix string) (string, error) {
 	me, id := a.v.Me()
 	if a.v.IsLinked() {
-		return "", userErrf("devices are removed on the account's first device. To take this device out, run `itter burn` here")
+		return "", userErrf("devices are removed on the account's first device. To take this device out, run `%s burn` here", itterCmd())
 	}
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
 	var list *pqc.DeviceList
@@ -332,7 +332,7 @@ func (a *app) unlink(prefix string) (string, error) {
 		}
 		switch {
 		case matches == 0:
-			return userErrf("No linked device starts with %q. `itter devices` shows them.", prefix)
+			return userErrf("No linked device starts with %q. `%s devices` shows them.", prefix, itterCmd())
 		case matches > 1:
 			return userErrf("%q matches %d devices. Give a bit more of the id?", prefix, matches)
 		}

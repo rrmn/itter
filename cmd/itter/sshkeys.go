@@ -357,7 +357,7 @@ func findAccountKeys() (*accountKeys, error) {
 	}
 	return nil, userErrf("Couldn't find your SSH key. itter needs the one you log in to itter with.\n"+
 		"Looked in: %s.\n"+
-		"Somewhere else? Try: ITTER_KEY=/path/to/key itter", strings.Join(ks.looked, ", "))
+		"Somewhere else? Try: ITTER_KEY=/path/to/key %s", strings.Join(ks.looked, ", "), itterCmd())
 }
 
 // agentName says which agent a socket is, for messages.

@@ -37,6 +37,7 @@ anywhere. The nerdy details: https://github.com/rrmn/itter-client
 
 everyday:
   itter                        open itter
+  itter -u <user> [<command>]  as another account, with its own DMs
   itter dm @<user> [<msg>]     write to someone; with <msg>: send it, done
   itter read [@<user>] [n]     new messages; with @user, the last n
   itter contacts               who you talk to, and who's verified
@@ -72,17 +73,23 @@ env:
   ITTER_HOST    itter's SSH server (default app.itter.sh:22)
   ITTER_KEY     your itter SSH key, if itter doesn't find it by itself (a .pub
                 file works too: then only that key is used, from your agent)
-  ITTER_DIR     where itter keeps its stuff (default ~/.itter)
+  ITTER_DIR     where itter keeps its stuff (default ~/.itter; other accounts
+                in ~/.itter/@<user>)
   ITTER_RELAY   talk to a relay directly at this http(s) address
 `
 
 func main() {
-	if len(os.Args) < 2 {
+	name, args, err := accountArgs(os.Args[1:])
+	if err != nil {
+		os.Exit(report(err))
+	}
+	account = name
+	if len(args) == 0 {
 		os.Exit(report(cmdItter()))
 	}
-	args := os.Args[2:]
-	var err error
-	switch os.Args[1] {
+	cmd := args[0]
+	args = args[1:]
+	switch cmd {
 	case "dms": // what it was called before a chat was a prompt
 		err = cmdRead(args)
 	case "version", "--version", "-v":
@@ -130,10 +137,46 @@ func main() {
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
-		fmt.Fprintf(os.Stderr, "Sorry, unknown command: %q. Are you making stuff up? Try: itter help\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "Sorry, unknown command: %q. Are you making stuff up? Try: itter help\n", cmd)
 		os.Exit(2)
 	}
 	os.Exit(report(err))
+}
+
+// accountArgs takes -u <user> off the front of the command line. setup, link
+// and recover name an account themselves: that one counts too, and without
+// a name they get -u's.
+func accountArgs(args []string) (name string, rest []string, err error) {
+	rest = args
+	if len(rest) > 0 {
+		if flag, val, inline := strings.Cut(rest[0], "="); flag == "-u" || flag == "--user" {
+			rest = rest[1:]
+			if !inline {
+				if len(rest) == 0 {
+					return "", nil, userErrf("usage: itter -u <user> [<command>]")
+				}
+				val, rest = rest[0], rest[1:]
+			}
+			if name = stripAt(val); !api.ValidUsername(name) {
+				return "", nil, userErrf("Invalid username. Must be 3-20 characters (letters, numbers, underscores).")
+			}
+		}
+	}
+	if len(rest) > 0 && (rest[0] == "setup" || rest[0] == "link" || rest[0] == "recover") {
+		switch {
+		case len(rest) == 1:
+			if name != "" {
+				rest = []string{rest[0], name}
+			}
+		case name == "":
+			if n := stripAt(rest[1]); api.ValidUsername(n) {
+				name = n
+			}
+		case !strings.EqualFold(stripAt(rest[1]), name):
+			return "", nil, userErrf("That's two accounts: -u @%s and %s @%s. One at a time.", name, rest[0], stripAt(rest[1]))
+		}
+	}
+	return name, rest, nil
 }
 
 func report(err error) int {
@@ -177,7 +220,13 @@ func explainLocal(err error) string {
 	return err.Error()
 }
 
-func configDir() string {
+// account is the itter account this run is for, as -u (or setup, link,
+// recover) named it. "" is this computer's usual one.
+var account string
+
+// baseDir is where itter keeps its stuff: the usual account's, the host key
+// of itter's server, and a place for every other account.
+func baseDir() string {
 	if d := os.Getenv("ITTER_DIR"); d != "" {
 		return d
 	}
@@ -189,6 +238,42 @@ func configDir() string {
 		return old
 	}
 	return dir
+}
+
+// configDir is the place of the account this run is for. The first account
+// on a computer has the base directory, every other one a folder in it:
+// ~/.itter/@bob. Each has its own DMs.
+func configDir() string {
+	base := baseDir()
+	if account == "" {
+		return base
+	}
+	own := filepath.Join(base, "@"+strings.ToLower(account))
+	if exists(own) {
+		return own
+	}
+	if name := accountIn(base); name == "" || strings.EqualFold(name, account) {
+		return base
+	}
+	return own
+}
+
+// itterCmd is this program the way texts tell the user to run it: "itter",
+// or "itter -u bob" for an account with a place of its own.
+func itterCmd() string {
+	if account == "" || configDir() == baseDir() {
+		return "itter"
+	}
+	return "itter -u " + account
+}
+
+// openVault opens the vault of the account this run is for.
+func openVault() (*vault.Vault, error) {
+	dir := configDir()
+	if !vault.Exists(dir) && account != "" {
+		return nil, userErrf("No DMs for @%s on this computer yet. Run %s and type dm.", account, itterCmd())
+	}
+	return vault.Open(dir)
 }
 
 func exists(path string) bool {
@@ -241,14 +326,14 @@ func newRelay() (*relay.Client, error) {
 }
 
 // itterTunnel is the way to itter's SSH server, with its host key check:
-// the one on record for this device, else the user's own known_hosts, else
-// trust on first use.
+// the one on record for this device (for all its accounts), else the user's
+// own known_hosts, else trust on first use.
 func itterTunnel() (*relay.Tunnel, error) {
 	addr, err := itterHost()
 	if err != nil {
 		return nil, err
 	}
-	t := &relay.Tunnel{Addr: addr, PinFile: filepath.Join(configDir(), hostKeyFile)}
+	t := &relay.Tunnel{Addr: addr, PinFile: filepath.Join(baseDir(), hostKeyFile)}
 	if home, err := os.UserHomeDir(); err == nil {
 		t.KnownHosts = []string{filepath.Join(home, ".ssh", "known_hosts")}
 	}
@@ -280,7 +365,7 @@ func open() (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := vault.Open(configDir())
+	v, err := openVault()
 	if err != nil {
 		return nil, err
 	}
@@ -310,8 +395,8 @@ func printRecovery(code []byte) {
 	fmt.Println("    " + api.FormatRecovery(code))
 	fmt.Println()
 	fmt.Println("  Lose this computer, and this code is the only way to set up DMs for")
-	fmt.Println("  your account again (itter recover). Seriously. itter recovery-code")
-	fmt.Println("  shows it again.")
+	fmt.Println("  your account again (itter recover). Seriously.")
+	fmt.Printf("  %s recovery-code shows it again.\n", itterCmd())
 	fmt.Println()
 }
 
@@ -327,7 +412,7 @@ func errAlreadySetUp(username string) error {
 }
 
 func errNoSuchUser(username string) error {
-	return userErrf("There's no itter user @%s. Sign up first: run itter with that name (or ssh register:%s@app.itter.sh).", username, username)
+	return userErrf("There's no itter user @%s. Sign up first: `itter -u %s` (or ssh register:%s@app.itter.sh).", username, username, username)
 }
 
 func cmdSetup(args []string) error {
@@ -342,7 +427,7 @@ func cmdSetup(args []string) error {
 	if err != nil || !done {
 		return err
 	}
-	fmt.Println("Run itter, then: dm @user")
+	fmt.Printf("Run %s, then: dm @user\n", itterCmd())
 	return nil
 }
 
@@ -371,10 +456,10 @@ func setupDevice(username string, quiet bool) (done bool, err error) {
 		}
 		me, _ := v.Me()
 		if !strings.EqualFold(me, username) {
-			return false, userErrf("This device is set up for @%s. To switch accounts: `itter burn` first.", me)
+			return false, userErrf("This device is set up for @%s. To switch accounts: `%s burn` first.", me, itterCmd())
 		}
 		if v.IsLinked() {
-			return false, userErrf("This device is linked (or being linked) to @%s. Finish with `itter link %s`, or `itter burn` to start over.", me, me)
+			return false, userErrf("This device is linked (or being linked) to @%s. Finish with `itter link %s`, or `%s burn` to start over.", me, me, itterCmd())
 		}
 		if reg, keys := v.SetupState(); reg && keys {
 			fmt.Printf("Already set up as @%s. Nothing to do.\n", me)
@@ -428,7 +513,7 @@ func setupDevice(username string, quiet bool) (done bool, err error) {
 	}
 	say("\nDone! This computer is @%s now.\nFingerprint: %s\n\n", name, pqc.Fingerprint(id.Pub.Encode()))
 	if quiet {
-		fmt.Println("Done! One thing: write down your recovery code. itter recovery-code shows it.")
+		fmt.Printf("Done! One thing: write down your recovery code. %s recovery-code shows it.\n", itterCmd())
 	}
 	return true, nil
 }
@@ -492,7 +577,7 @@ func (a *app) register(username string, keys *accountKeys, quiet bool) error {
 		case http.StatusNotFound:
 			return errNoSuchUser(username)
 		case http.StatusForbidden:
-			return userErrf("None of your SSH keys belongs to @%s on itter (RSA keys don't count). Looked in: %s. The right one is somewhere else? Try: ITTER_KEY=/path/to/key itter", username, strings.Join(keys.looked, ", "))
+			return userErrf("None of your SSH keys belongs to @%s on itter (RSA keys don't count). Looked in: %s. The right one is somewhere else? Try: ITTER_KEY=/path/to/key %s", username, strings.Join(keys.looked, ", "), itterCmd())
 		}
 		return userErrf("Registration failed: %s", explain(err))
 	}
@@ -519,7 +604,7 @@ func cmdBurn(args []string) error {
 	if err != nil {
 		return err
 	}
-	v, err := vault.Open(configDir())
+	v, err := openVault()
 	legacy := errors.Is(err, vault.ErrLegacy)
 	if err != nil && !legacy {
 		return err
@@ -536,7 +621,7 @@ func cmdBurn(args []string) error {
 			case relay.Status(err) == http.StatusUnauthorized:
 				// Unlinked already (or the account was set up from scratch).
 			case err != nil && !force:
-				return userErrf("could not tell the relay that this device is going away (%s). Nothing was deleted. Try again when the relay is reachable, or `itter burn --force`", explain(err))
+				return userErrf("could not tell the relay that this device is going away (%s). Nothing was deleted. Try again when the relay is reachable, or `%s burn --force`", explain(err), itterCmd())
 			default:
 				fmt.Println("Take it off your list too: `itter unlink " + short(v.DeviceID()) + "` on your first device.")
 			}
@@ -563,7 +648,7 @@ func cmdBurn(args []string) error {
 		}
 		if err != nil {
 			if !force {
-				return userErrf("Couldn't release @%s on the relay (%s). Nothing was deleted. Try again when the relay is reachable, or `itter burn --force` (after that, only your recovery code can free the account).", me, explain(err))
+				return userErrf("Couldn't release @%s on the relay (%s). Nothing was deleted. Try again when the relay is reachable, or `%s burn --force` (after that, only your recovery code can free the account).", me, explain(err), itterCmd())
 			}
 			fmt.Printf("Warning: @%s is still registered on the relay (%s).\n", me, explain(err))
 			if code, _ := v.RecoveryCode(); len(code) == 32 {
@@ -579,7 +664,7 @@ func cmdBurn(args []string) error {
 }
 
 func cmdRecoveryCode() error {
-	v, err := vault.Open(configDir())
+	v, err := openVault()
 	if err != nil {
 		return err
 	}
@@ -611,7 +696,7 @@ func cmdRecover(args []string) error {
 	}
 	if vault.Exists(configDir()) {
 		if name, err := vault.ReadUsername(configDir()); err == nil && strings.EqualFold(name, username) {
-			return userErrf("This device still holds @%s's identity. Use `itter burn` instead.", name)
+			return userErrf("This device still holds @%s's identity. Use `%s burn` instead.", name, itterCmd())
 		}
 	}
 	fmt.Printf("This releases @%s's DM identity on the relay. The device that holds it\nstops working for DMs, and messages still waiting for it are deleted.\n", username)
@@ -630,7 +715,7 @@ func cmdRecover(args []string) error {
 	case err != nil:
 		return err
 	}
-	fmt.Printf("Released. Now run `itter` on the device you want to use @%s on: it sets it up.\n", username)
+	fmt.Printf("Released. Now run `%s` on the device you want to use @%s on: it sets it up.\n", itterCmd(), username)
 	return nil
 }
 
@@ -638,7 +723,7 @@ func cmdRecover(args []string) error {
 
 func cmdSafetyNumber(args []string) error {
 	if len(args) == 0 {
-		v, err := vault.Open(configDir())
+		v, err := openVault()
 		if err != nil {
 			return err
 		}
@@ -766,13 +851,13 @@ func contactLine(c vault.ContactInfo) string {
 }
 
 func cmdContacts() error {
-	v, err := vault.Open(configDir())
+	v, err := openVault()
 	if err != nil {
 		return err
 	}
 	list := v.ContactList()
 	if len(list) == 0 {
-		fmt.Println("No conversations yet. Start one: itter dm @user hello")
+		fmt.Printf("No conversations yet. Start one: %s dm @user hello\n", itterCmd())
 		return nil
 	}
 	for _, c := range list {
@@ -836,7 +921,7 @@ func cmdStatus() error {
 	}
 	fmt.Println()
 	for _, name := range pending {
-		fmt.Printf("DECISION NEEDED: %s shows a new identity. Compare `itter sn %s`, then `itter accept %s`.\n", name, name, name)
+		fmt.Printf("DECISION NEEDED: %[1]s shows a new identity. Compare `%[2]s sn %[1]s`, then `%[2]s accept %[1]s`.\n", name, itterCmd())
 	}
 	read, unread := a.v.ReadCounts(), 0
 	for name, msgs := range a.v.GetAllMessages() {
@@ -847,7 +932,7 @@ func cmdStatus() error {
 		}
 	}
 	if unread > 0 {
-		fmt.Printf("Unread:       %d — itter read\n", unread)
+		fmt.Printf("Unread:       %d — %s read\n", unread, itterCmd())
 	}
 	unsent := 0
 	for _, q := range a.v.OutboxSnapshot() {
@@ -883,7 +968,7 @@ func cmdDM(args []string) error {
 	if n, perr := a.pull(0); perr == nil {
 		_ = a.maintain()
 		if n > 0 {
-			defer fmt.Println("You have new messages: itter read")
+			defer fmt.Printf("You have new messages: %s read\n", itterCmd())
 		}
 	}
 	out, err := a.send(args[0], strings.Join(args[1:], " "))

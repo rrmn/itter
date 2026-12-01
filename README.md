@@ -45,6 +45,9 @@ curl -fsSL https://itter.sh/install | sh
 
 *   **First time**: `itter` asks for your itter username. A new one signs
     you up.
+*   **Another account**: `itter -u <user>`, also in front of any command
+    (`itter -u bob read`). Each account has its own DMs. Plain `itter` stays
+    the first one.
 *   **DMs**: `dm @user` in itter. What they write shows up, what you type
     goes to them, `exit` comes back:
     ```
@@ -106,7 +109,8 @@ are dropped at the relay, and they aren't told.
 *   `ITTER_HOST`: itter's SSH server (default `app.itter.sh:22`).
 *   `ITTER_KEY`: your itter SSH key, if itter doesn't find it by itself. A
     `.pub` file works too: then only that key is used, from your agent.
-*   `ITTER_DIR`: where itter keeps its stuff (default `~/.itter`).
+*   `ITTER_DIR`: where itter keeps its stuff (default `~/.itter`; other
+    accounts in `~/.itter/@<user>`).
 *   `ITTER_KEYFILE=1`: the vault key in a file, for machines without a
     keychain.
 *   `ITTER_BELL=0`: no bell on new DMs. `NO_COLOR` works too.

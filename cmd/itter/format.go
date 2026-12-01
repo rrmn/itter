@@ -152,7 +152,12 @@ func itterColors(text, me string) string {
 
 // outside turns what a notice says to type in a chat ("/accept @bob") into
 // what does the same from the command line ("itter accept @bob").
-func outside(s string) string { return slashRE.ReplaceAllString(s, "${1}itter $2") }
+func outside(s string) string {
+	if !slashRE.MatchString(s) {
+		return s
+	}
+	return slashRE.ReplaceAllString(s, "${1}"+itterCmd()+" $2")
+}
 
 // plain removes colour codes, for output that does not go to a terminal.
 func plain(s string) string { return ansiRE.ReplaceAllString(s, "") }

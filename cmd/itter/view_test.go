@@ -259,7 +259,8 @@ func TestViewSwitching(t *testing.T) {
 
 // fakeItter is an SSH server that behaves like itter where it matters here:
 // logins by key, sign-up as "register:<name>", a word of explanation (banner)
-// when a name is taken, and a shell.
+// when a name is taken, and a shell. A name it doesn't know gets in without a
+// key, and then gets no session.
 type fakeItter struct {
 	mu   sync.Mutex
 	keys map[string]string // user -> authorized key
@@ -272,6 +273,15 @@ func startFakeItter(t *testing.T) *fakeItter {
 	hostSigner, _ := ssh.NewSignerFromKey(hostPriv)
 	f := &fakeItter{keys: map[string]string{"taken": "x"}}
 	cfg := &ssh.ServerConfig{
+		NoClientAuth: true,
+		NoClientAuthCallback: func(c ssh.ConnMetadata) (*ssh.Permissions, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if _, known := f.keys[c.User()]; known || strings.HasPrefix(c.User(), "register:") {
+				return nil, errors.New("a key, please")
+			}
+			return &ssh.Permissions{Extensions: map[string]string{"nobody": "1"}}, nil
+		},
 		BannerCallback: func(c ssh.ConnMetadata) string {
 			if c.User() == "register:taken" {
 				return "Sorry, the username 'taken' is already taken.\r\n"
@@ -313,6 +323,10 @@ func startFakeItter(t *testing.T) *fakeItter {
 				}
 				go ssh.DiscardRequests(reqs)
 				for nc := range chans {
+					if sc.Permissions.Extensions["nobody"] != "" {
+						nc.Reject(ssh.Prohibited, "Session refused")
+						continue
+					}
 					ch, creqs, _ := nc.Accept()
 					go func() {
 						for r := range creqs {
@@ -344,9 +358,14 @@ func TestLoginOrSignUp(t *testing.T) {
 	keys := &accountKeys{ready: []ssh.Signer{signer}}
 	answers := func(s string) *prompter { return &prompter{in: bufio.NewReader(strings.NewReader(s)), out: io.Discard} }
 
-	// A name this device used before is not signed up again.
-	if _, err := loginOrSignUp(tun, "carol", keys, answers("y\n"), false); err == nil {
+	// itter lets a name it doesn't know in without a key: that is no login.
+	if cli, err := login(context.Background(), tun, "carol", keys.all()); err == nil {
+		cli.Close()
 		t.Fatal("logged in without an account")
+	}
+	// A name this device used before is not signed up again.
+	if _, err := loginOrSignUp(tun, "carol", keys, answers("y\n"), false); err == nil || !strings.Contains(err.Error(), "itter -u <user>") {
+		t.Fatalf("logged in without an account, or no way to another one: %v", err)
 	}
 	// A new name: declining creates nothing...
 	if _, err := loginOrSignUp(tun, "carol", keys, answers("n\n"), true); err == nil {
