@@ -9,3 +9,16 @@ ssh_host_key.pub*
 .venv
 venv
 *.log
+
+# the itter client (Go)
+_backup_pre_pq_v2/
+_to_delete/
+_run/
+_deploy/
+server-check.command
+doorlinks-fetch.command
+golive.command
+itter-golive.command
+_release/
+/itter-relay
+/bin/
