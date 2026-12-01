@@ -363,9 +363,13 @@ func TestLoginOrSignUp(t *testing.T) {
 		cli.Close()
 		t.Fatal("logged in without an account")
 	}
-	// A name this device used before is not signed up again.
-	if _, err := loginOrSignUp(tun, "carol", keys, answers("y\n"), false); err == nil || !strings.Contains(err.Error(), "itter -u <user>") {
-		t.Fatalf("logged in without an account, or no way to another one: %v", err)
+	// A name this device used before is not signed up again, if itter has it.
+	if _, err := loginOrSignUp(tun, "taken", keys, answers("y\n"), false); err == nil || !strings.Contains(err.Error(), "itter -u <user>") {
+		t.Fatalf("a taken name, used here before: %v", err)
+	}
+	// If itter doesn't know it, it can be: declining creates nothing.
+	if _, err := loginOrSignUp(tun, "carol", keys, answers("n\n"), false); err == nil || !strings.Contains(err.Error(), "no new account") {
+		t.Fatalf("a name itter doesn't know, used here before: %v", err)
 	}
 	// A new name: declining creates nothing...
 	if _, err := loginOrSignUp(tun, "carol", keys, answers("n\n"), true); err == nil {

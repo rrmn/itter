@@ -210,6 +210,9 @@ func (t *Tunnel) client(ctx context.Context) (cli *ssh.Client, fresh bool, err e
 type AuthError struct {
 	User   string
 	Banner string
+	// Unknown is set when itter let the name in without a key: it doesn't
+	// know it.
+	Unknown bool
 }
 
 func (e *AuthError) Error() string {

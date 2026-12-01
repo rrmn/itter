@@ -777,7 +777,8 @@ func cmdItter() error {
 }
 
 // loginOrSignUp logs in to itter. If that fails for a name this device has
-// not used before, it offers to create the account with the user's key.
+// not used before, or one itter doesn't know, it offers to create the account
+// with the user's key.
 func loginOrSignUp(t *relay.Tunnel, name string, keys *accountKeys, p *prompter, mayCreate bool) (*ssh.Client, error) {
 	ctx := context.Background()
 	signers := keys.all()
@@ -786,7 +787,7 @@ func loginOrSignUp(t *relay.Tunnel, name string, keys *accountKeys, p *prompter,
 	if err == nil || !errors.As(err, &ae) {
 		return cli, explainLogin(err)
 	}
-	if !mayCreate {
+	if !mayCreate && !ae.Unknown {
 		return nil, userErrf("itter didn't let @%s in with your SSH key. New key? Add it from a device that still gets in: settings key add <name> <public key>. Another account? itter -u <user>", name)
 	}
 	fmt.Printf("\nHm, itter doesn't know @%s with this SSH key.\n", name)
@@ -829,7 +830,7 @@ func login(ctx context.Context, t *relay.Tunnel, name string, signers []ssh.Sign
 	}))
 	if err == nil && !asked {
 		cli.Close()
-		return nil, &relay.AuthError{User: name}
+		return nil, &relay.AuthError{User: name, Unknown: true}
 	}
 	return cli, err
 }
