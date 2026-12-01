@@ -48,8 +48,8 @@ That's it. It installs itter and starts it. Next time, just type `itter`.
     curves and structured lattices are all broken. No RSA anywhere. The
     nerdy details: [PROTOCOL.md](PROTOCOL.md).
 *   **Several devices**: up to five per account.
-*   **Signed updates**: `itter update` only installs releases signed with
-    itter's release key (post-quantum, too).
+*   **Signed updates**: itter updates itself, once a day, and only installs
+    releases signed with itter's release key (post-quantum, too).
 *   **macOS and Linux**: Apple silicon / ARM and Intel / AMD. No sudo.
 
 ### Install
@@ -63,7 +63,7 @@ curl -fsSL https://itter.sh/install | sh
 *   Want to read it first? `curl -fsSL https://itter.sh/install | less`
 *   `... | ITTER_START=0 sh` installs without starting itter.
 *   `... | ITTER_PATH=0 sh` leaves your startup files alone.
-*   Updates: `itter update`.
+*   Updates come by themselves, once a day. `itter update` gets one now.
 
 ### Using it
 
@@ -114,7 +114,7 @@ Commands, for scripts and quick use:
 | `itter recover <username>` | first device lost? free the account with the code |
 | `itter burn` | wipe this device (on the first device, also your DM identity) |
 | `itter version` | this program's version and release key |
-| `itter update` | get the newest release (`--check` only looks) |
+| `itter update` | get the newest release now (`--check` only looks) |
 
 `itter setup <username>` and `itter link <username>` do by hand what the
 first `dm` does, for scripts.
@@ -138,6 +138,7 @@ are dropped at the relay, and they aren't told.
 *   `ITTER_KEYFILE=1`: the vault key in a file, for machines without a
     keychain.
 *   `ITTER_BELL=0`: no bell on new DMs. `NO_COLOR` works too.
+*   `ITTER_UPDATE=0`: no updates by itself (`itter update` still works).
 *   `ITTER_RELAY`: talk to a relay directly, at an http(s) address (plain
     http only for localhost).
 

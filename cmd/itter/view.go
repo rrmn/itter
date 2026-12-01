@@ -745,6 +745,8 @@ func cmdItter() error {
 	if !interactive() {
 		return userErrf("itter needs a terminal. (In scripts: itter dm, itter read.)")
 	}
+	sayUpdateProblem()
+	go selfUpdate()
 	p := newPrompter(os.Stdin, os.Stdout)
 	name, remembered := currentAccount()
 	if name == "" {

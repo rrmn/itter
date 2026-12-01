@@ -7,10 +7,10 @@
 # that release for this computer from github.com/rrmn/itter, checks it
 # against the release's SHA256SUMS, puts `itter` in a folder on your PATH (no
 # sudo; if that folder is not on your PATH yet, it adds it in your shell's
-# startup file) and starts itter. Later updates come with `itter update`,
-# which only installs a release signed with itter's release key
-# (post-quantum: Ed25519 + ML-DSA-87 + SLH-DSA). How to check this first
-# download by hand: see the README.
+# startup file) and starts itter. Later updates come by themselves, once a
+# day (or now, with `itter update`), and only a release signed with itter's
+# release key gets installed (post-quantum: Ed25519 + ML-DSA-87 + SLH-DSA).
+# How to check this first download by hand: see the README.
 #
 # ITTER_VERSION=v1.2.3   install that release instead of the newest
 # ITTER_INSTALL_DIR=dir  install into dir

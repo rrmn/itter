@@ -67,7 +67,8 @@ account and devices:
 
 this program:
   itter version                its version, and the release key it trusts
-  itter update [--check]       get the newest release (only if signed with that key)
+  itter update [--check]       get the newest release now (only if signed with
+                               that key). itter does this once a day by itself
 
 env:
   ITTER_HOST    itter's SSH server (default app.itter.sh:22)
@@ -76,6 +77,7 @@ env:
   ITTER_DIR     where itter keeps its stuff (default ~/.itter; other accounts
                 in ~/.itter/@<user>)
   ITTER_RELAY   talk to a relay directly at this http(s) address
+  ITTER_UPDATE  0: itter doesn't update itself (itter update still works)
 `
 
 func main() {

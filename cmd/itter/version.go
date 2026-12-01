@@ -31,6 +31,7 @@ func cmdVersion() error {
 	fmt.Println(versionLine())
 	if fp := release.Fingerprint(); fp != "" {
 		fmt.Println("release key: " + fp)
+		fmt.Println(updatesLine())
 	} else {
 		fmt.Println("release key: none (a homemade build: it can't check updates)")
 	}
