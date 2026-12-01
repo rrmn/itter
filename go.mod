@@ -1,4 +1,4 @@
-module github.com/rrmn/itter-client
+module github.com/rrmn/itter
 
 go 1.27.1
 

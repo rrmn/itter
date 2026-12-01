@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 // The first dm on a device makes its keys, with the SSH key the user logs in

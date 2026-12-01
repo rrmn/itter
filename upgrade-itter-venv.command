@@ -1,6 +1,6 @@
 #!/bin/bash
-# Upgrades asyncssh in the Python environment of the itter app next to this
-# folder (../itter/itterapp/.venv) to what the app's requirements.txt asks for
+# Upgrades asyncssh in the Python environment of the itter app in this
+# folder (.venv) to what the app's requirements.txt asks for
 # now: 2.24.1 or newer. That version offers the post-quantum SSH key exchange,
 # and pip brings along the cryptography release it needs. Nothing else in the
 # environment is touched, and the app's .env is not read.
@@ -9,13 +9,13 @@
 # packages from PyPI (under 10 MB).
 #
 # What was installed before is written to _run/venv-before.txt. To go back:
-#   ../itter/itterapp/.venv/bin/python -m pip install -r _run/venv-before.txt
+#   .venv/bin/python -m pip install -r _run/venv-before.txt
 #
 # Results: _run/upgrade.status and _run/upgrade.log.
 
 cd "$(dirname "$0")" || exit 1
 ROOT=$(pwd)
-ITTERAPP="${ITTERAPP:-$ROOT/../itter/itterapp}"
+ITTERAPP="${ITTERAPP:-$ROOT}"
 PY="$ITTERAPP/.venv/bin/python"
 WANT='asyncssh>=2.24.1,<3.0.0'
 mkdir -p _run

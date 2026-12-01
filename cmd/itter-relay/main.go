@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
-	"github.com/rrmn/itter-client/internal/server"
+	"github.com/rrmn/itter/internal/server"
 )
 
 func main() {

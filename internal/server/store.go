@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 var errNotFound = errors.New("not found")

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/api"
+	"github.com/rrmn/itter/internal/api"
 )
 
 // FuzzSessionHeaders: whatever stands in the headers that authenticate a

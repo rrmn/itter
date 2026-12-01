@@ -13,9 +13,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/relay"
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/relay"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 // A chat is tested without a terminal: lines are "typed" into it, and what it

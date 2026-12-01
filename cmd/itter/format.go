@@ -9,7 +9,7 @@ import (
 
 	"github.com/mattn/go-runewidth"
 
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 const (

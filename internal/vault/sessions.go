@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 const (

@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 // as makes the rest of the test run for name, the way -u does.

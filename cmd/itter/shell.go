@@ -26,9 +26,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/relay"
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/relay"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 // chatHelp is /help in a chat, laid out the way itter's help is.

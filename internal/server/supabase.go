@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 // SupabaseStore talks to PostgREST with the service-role key. The dm_* tables

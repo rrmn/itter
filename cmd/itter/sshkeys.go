@@ -19,8 +19,8 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/term"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/relay"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/relay"
 )
 
 // `itter` logs in to itter with an SSH key of the account, and setting up (or

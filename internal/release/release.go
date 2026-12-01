@@ -31,11 +31,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 // Repo is the GitHub repository releases are published in.
-const Repo = "rrmn/itter-client"
+const Repo = "rrmn/itter"
 
 // DefaultBase is where releases are downloaded from.
 const DefaultBase = "https://github.com/" + Repo + "/releases"

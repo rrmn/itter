@@ -13,9 +13,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
-	"github.com/rrmn/itter-client/internal/gatetest"
-	"github.com/rrmn/itter-client/internal/relay"
-	"github.com/rrmn/itter-client/internal/server"
+	"github.com/rrmn/itter/internal/gatetest"
+	"github.com/rrmn/itter/internal/relay"
+	"github.com/rrmn/itter/internal/server"
 )
 
 // world is a relay that can only be reached through a gate, like the one

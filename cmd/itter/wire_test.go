@@ -14,8 +14,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/relay"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/relay"
 )
 
 // What goes over the wire, seen from the wire: the tests here record every

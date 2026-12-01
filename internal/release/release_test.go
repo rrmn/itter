@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 func TestNewer(t *testing.T) {

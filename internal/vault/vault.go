@@ -25,7 +25,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 	"github.com/zalando/go-keyring"
 )
 

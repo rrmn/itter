@@ -66,7 +66,7 @@ def validate_config():
         )
         sys.exit(1)
 
-# How people get the itter program (rrmn/itter-client). DMs are end-to-end
+# How people get the itter program (cmd/itter in this repo). DMs are end-to-end
 # encrypted on the user's own computer, so they need it; `dm` shows this to
 # anyone who is connected with plain ssh. itter.sh/install redirects to
 # install.sh of the newest release, which installs itter and starts it.

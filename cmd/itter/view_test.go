@@ -21,7 +21,7 @@ import (
 	"github.com/muesli/cancelreader"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rrmn/itter-client/internal/relay"
+	"github.com/rrmn/itter/internal/relay"
 )
 
 func TestMarkerScanner(t *testing.T) {

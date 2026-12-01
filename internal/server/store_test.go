@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 // TestStoreConformance runs the same checks against every Store.

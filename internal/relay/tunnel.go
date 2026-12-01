@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
-	"github.com/rrmn/itter-client/internal/api"
+	"github.com/rrmn/itter/internal/api"
 )
 
 // The relay can be reached through itter's own SSH port, so nobody needs a

@@ -11,8 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/relay"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/relay"
 )
 
 // dmHub is the DMs of one running itter: it keeps them current in the

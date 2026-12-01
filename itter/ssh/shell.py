@@ -38,7 +38,7 @@ class ItterShell(asyncssh.SSHServerSession):
         client_version: Optional[str] = None,
     ):
         self._ssh_server = ssh_server_ref
-        # The itter program (rrmn/itter-client) shows this session and adds
+        # The itter program (cmd/itter) shows this session and adds
         # the DMs; plain ssh does not.
         self.via_program = is_itter_program(client_version)
         self.username: Optional[str] = initial_username

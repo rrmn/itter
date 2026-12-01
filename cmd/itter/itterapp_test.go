@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rrmn/itter-client/internal/relay"
+	"github.com/rrmn/itter/internal/relay"
 )
 
 // TestItterAppDM runs itter's own SSH server (the Python app, through its

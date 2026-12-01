@@ -9,8 +9,8 @@
 # keys in your login keychain like the real client does, and removes them
 # again at the end.
 #
-# If the itter app is found next to this folder (../itter/itterapp, with its
-# .venv), the entrance it offers the DM client is checked as well, with the
+# If the itter app's Python environment is here (.venv), the entrance the
+# app offers the DM client is checked as well, with the
 # app's own Python: its tests, and then the whole way for real (this client ->
 # the app's SSH server -> the relay). The app's .env is not read and no
 # database is touched. That part expects the app's asyncssh to offer the
@@ -259,7 +259,7 @@ smoke() (
 )
 
 # The itter app's side: the entrance its SSH server offers the DM client.
-ITTERAPP="${ITTERAPP:-$ROOT/../itter/itterapp}"
+ITTERAPP="${ITTERAPP:-$ROOT}"
 PY="$ITTERAPP/.venv/bin/python"
 
 gate_tests() (

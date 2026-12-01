@@ -4,7 +4,7 @@
 #   curl -fsSL https://itter.sh/install | sh
 #
 # itter.sh/install is this file in the newest release on GitHub. It downloads
-# that release for this computer from github.com/rrmn/itter-client, checks it
+# that release for this computer from github.com/rrmn/itter, checks it
 # against the release's SHA256SUMS, puts `itter` in a folder on your PATH (no
 # sudo; if that folder is not on your PATH yet, it adds it in your shell's
 # startup file) and starts itter. Later updates come with `itter update`,
@@ -22,7 +22,7 @@
 # whole file has arrived.
 set -eu
 
-REPO="rrmn/itter-client"
+REPO="rrmn/itter"
 FINGERPRINT="6272 705b 6200 d258 80dd 12c9 7db1 911b" # the release key, as `itter version` shows it
 
 say() { printf '%s\n' "$*"; }

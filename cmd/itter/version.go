@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/release"
+	"github.com/rrmn/itter/internal/release"
 )
 
 // Set when a release is built (-ldflags "-X main.version=v1.2.3 -X main.commit=...").

@@ -19,10 +19,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/pqc"
-	"github.com/rrmn/itter-client/internal/relay"
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/pqc"
+	"github.com/rrmn/itter/internal/relay"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 const usage = `itter: itter.sh in your terminal, now with DMs.
@@ -33,7 +33,7 @@ In there:
   dm @<user>                   write to someone (exit comes back)
 
 DMs are end-to-end encrypted on your computer, and post-quantum. No RSA
-anywhere. The nerdy details: https://github.com/rrmn/itter-client
+anywhere. The nerdy details: https://github.com/rrmn/itter
 
 everyday:
   itter                        open itter

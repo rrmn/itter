@@ -5,7 +5,7 @@ chat with `dm @bob` and leave it with exit, Ctrl-], leave itter with exit;
 then start again.
 
     go build -o bin/ ./cmd/...
-    python3 scripts/viewtest.py /path/to/itter-app bin
+    python3 scripts/viewtest.py . bin
 
 ITTER_APP_PYTHON names the app's Python if it is not python3 (its .venv).
 """

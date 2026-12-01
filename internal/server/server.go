@@ -24,8 +24,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 const (

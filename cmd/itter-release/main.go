@@ -30,8 +30,8 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/term"
 
-	"github.com/rrmn/itter-client/internal/pqc"
-	"github.com/rrmn/itter-client/internal/release"
+	"github.com/rrmn/itter/internal/pqc"
+	"github.com/rrmn/itter/internal/release"
 )
 
 const keyKind = "itter-release-key/v1"

@@ -4,7 +4,7 @@ import (
 	"crypto/mlkem"
 	"errors"
 
-	"github.com/rrmn/itter-client/internal/pqc/frodo"
+	"github.com/rrmn/itter/internal/pqc/frodo"
 )
 
 // kemScheme abstracts the post-quantum KEMs. Decapsulation keys are kept in

@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 V=${1:?usage: scripts/release.sh v1.2.3}
-REPO=${ITTER_REPO:-rrmn/itter-client}
+REPO=${ITTER_REPO:-rrmn/itter}
 DIR=_release/$V
 KEY=${ITTER_RELEASE_KEY:-$HOME/.itter-release/release-key.json}
 TOOL=_release/tools/itter-release

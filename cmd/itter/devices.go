@@ -10,10 +10,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/pqc"
-	"github.com/rrmn/itter-client/internal/relay"
-	"github.com/rrmn/itter-client/internal/vault"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/pqc"
+	"github.com/rrmn/itter/internal/relay"
+	"github.com/rrmn/itter/internal/vault"
 )
 
 // An account's first device holds the account identity. Further devices are

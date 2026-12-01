@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rrmn/itter-client/internal/api"
-	"github.com/rrmn/itter-client/internal/pqc"
+	"github.com/rrmn/itter/internal/api"
+	"github.com/rrmn/itter/internal/pqc"
 )
 
 // maxResponse bounds what the client will read from the relay.
